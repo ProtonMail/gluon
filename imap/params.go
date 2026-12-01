@@ -88,17 +88,37 @@ func (c *paramList) onWrite(writer parListWriter) {
 func (c *paramList) addString(writer parListWriter, v string) *paramList {
 	c.onWrite(writer)
 
+	// A literal cannot carry NUL (RFC 3501 CHAR8 is %x01-FF).
+	v = strings.ReplaceAll(v, "\x00", "")
+
 	var str string
 
-	if len(v) == 0 {
+	// Value is empty -> NIL.
+	// Any byte between 0x20 (space) and at/above 0x7F(delete) -> '{n}\r\n<bytes>'.
+	// Else (~printable ASCII) use strconv.Quote.
+	switch {
+	case len(v) == 0:
 		str = "NIL"
-	} else {
+	case needsLiteral(v):
+		str = "{" + strconv.Itoa(len(v)) + "}\r\n" + v
+	default:
 		str = strconv.Quote(v)
 	}
 
 	writer.writeString(str)
 
 	return c
+}
+
+// needsLiteral checks whether a string holds a byte that is not in the given range from 0x20 or at/above 0x7F.
+func needsLiteral(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if b := v[i]; b < 0x20 || b >= 0x7F {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (c *paramList) addNumber(writer parListWriter, v int) *paramList {

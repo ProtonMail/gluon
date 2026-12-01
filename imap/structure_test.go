@@ -76,6 +76,16 @@ hey there bro
 	require.Equal(t, expected, parsed.Body)
 }
 
+func TestStructureNonASCIIFilenameIsLiteral(t *testing.T) {
+	parsed, err := NewParsedMessage([]byte("From: a@b.com\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"café.txt\"\r\n\r\nbody"))
+	require.NoError(t, err)
+
+	require.Equal(t,
+		"(\"text\" \"plain\" NIL NIL NIL \"7BIT\" 4 1 NIL (\"attachment\" (\"filename\" {9}\r\ncafé.txt)) NIL NIL)",
+		parsed.Structure,
+	)
+}
+
 func TestStructureNoContentTypeParams(t *testing.T) {
 	const message = "Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\nbody\r\n"
 

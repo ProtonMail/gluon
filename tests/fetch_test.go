@@ -136,6 +136,21 @@ func TestFetchEnvelopeOnly(t *testing.T) {
 	})
 }
 
+func TestFetchEnvelopeNonASCIIUsesLiterals(t *testing.T) {
+	runOneToOneTestWithAuth(t, defaultServerOptions(t), func(c *testConnection, s *testSession) {
+		mailboxID := s.mailboxCreated("user", []string{"mbox1"})
+		s.messageCreated("user", mailboxID, []byte("From: \"GATE·IO\" <s@example.com>\r\nSubject: x\r\n\r\nbody"), time.Now())
+		s.flush("user")
+
+		c.C(`A001 SELECT mbox1`).OK(`A001`)
+		c.C(`A002 FETCH 1 (ENVELOPE)`)
+		const addr = "(({8}\r\nGATE·IO NIL \"s\" \"example.com\"))"
+
+		c.S("* 1 FETCH (ENVELOPE (NIL \"x\" " + addr + " " + addr + " " + addr + " NIL NIL NIL NIL NIL))")
+		c.OK(`A002`)
+	})
+}
+
 func TestFetchFlagsOnly(t *testing.T) {
 	runOneToOneTestClientWithAuth(t, defaultServerOptions(t), func(client *client.Client, _ *testSession) {
 		fillAndSelectAfternoonMeetingMailbox(t, client)
