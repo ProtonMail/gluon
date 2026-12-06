@@ -441,12 +441,12 @@ func parseHeaderList(p *rfcparser.Parser) ([]string, error) {
 	}
 
 	{
-		header, err := p.ParseAString()
+		header, err := parseHeaderFieldName(p)
 		if err != nil {
 			return nil, err
 		}
 
-		result = append(result, header.Value)
+		result = append(result, header)
 	}
 
 	for {
@@ -456,12 +456,12 @@ func parseHeaderList(p *rfcparser.Parser) ([]string, error) {
 			break
 		}
 
-		header, err := p.ParseAString()
+		header, err := parseHeaderFieldName(p)
 		if err != nil {
 			return nil, err
 		}
 
-		result = append(result, header.Value)
+		result = append(result, header)
 	}
 
 	if err := p.Consume(rfcparser.TokenTypeRParen, "expected ) for header list end"); err != nil {
@@ -469,4 +469,22 @@ func parseHeaderList(p *rfcparser.Parser) ([]string, error) {
 	}
 
 	return result, nil
+}
+
+// parseHeaderFieldName parses one header-fld-name. The astring form allows quoted strings and
+// literals, so the value can carry bytes that never occur in a header name, CR and LF included.
+// Only printable US-ASCII is accepted here, matching the header keys the rfc822 parser accepts.
+func parseHeaderFieldName(p *rfcparser.Parser) (string, error) {
+	name, err := p.ParseAString()
+	if err != nil {
+		return "", err
+	}
+
+	for i := 0; i < len(name.Value); i++ {
+		if v := name.Value[i]; v < 33 || v > 126 {
+			return "", p.MakeErrorAtOffset("invalid character in header field name", name.Offset)
+		}
+	}
+
+	return name.Value, nil
 }

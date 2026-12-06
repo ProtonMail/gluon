@@ -294,6 +294,42 @@ func TestParser_FetchCommandBodySection_HeaderFieldsNot(t *testing.T) {
 	require.Equal(t, expected, cmd)
 }
 
+func TestParser_FetchCommandBodySection_HeaderFieldsQuotedName(t *testing.T) {
+	expected := Command{Tag: "tag", Payload: &Fetch{
+		SeqSet: []SeqRange{{Begin: 1, End: 1}},
+		Attributes: []FetchAttribute{
+			&FetchAttributeBodySection{
+				Section: &BodySectionHeaderFields{
+					Negate: false,
+					Fields: []string{"X-Custom-Header"},
+				},
+				Peek:    false,
+				Partial: nil,
+			},
+		},
+	}}
+
+	cmd, err := testParseCommand(`tag FETCH 1 BODY[HEADER.FIELDS ("X-Custom-Header")]`)
+	require.NoError(t, err)
+	require.Equal(t, expected, cmd)
+}
+
+func TestParser_FetchCommandBodySection_HeaderFieldsInvalidName(t *testing.T) {
+	// Field names come back to the client inside BODY[HEADER.FIELDS (...)] of the FETCH response, so
+	// bytes that cannot appear in a header name must not make it past the parser.
+	for name, input := range map[string][]string{
+		"CR and LF in a quoted name":  {"tag FETCH 1 BODY.PEEK[HEADER.FIELDS (\"FROM\r\n* 1 EXISTS\r\nX\")]"},
+		"CR and LF in a literal name": {"tag FETCH 1 BODY.PEEK[HEADER.FIELDS ({16}", "FROM\r\n* 1 EXISTS)]"},
+		"NUL in a quoted name":        {"tag FETCH 1 BODY.PEEK[HEADER.FIELDS (\"FR\x00OM\")]"},
+		"space in a quoted name":      {`tag FETCH 1 BODY.PEEK[HEADER.FIELDS ("FROM TO")]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := testParseCommand(input...)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestParser_FetchCommandBodySection_MIMEIsErrorWithoutPart(t *testing.T) {
 	_, err := testParseCommand(`tag FETCH 1 BODY[MIME]`)
 	require.Error(t, err)
