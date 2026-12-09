@@ -97,7 +97,7 @@ func (state *State) actionCreateMessage(
 	isSelectedMailbox bool,
 	cameFromDrafts bool,
 ) ([]Update, imap.UID, error) {
-	var updates []Update
+	updates := make([]Update, 0, 128) // update cap is optimistic here.
 
 	createUpdates, internalID, res, newLiteral, err := state.user.GetRemote().CreateMessage(ctx, tx, mboxID.RemoteID, literal, flags, date)
 	if err != nil {
@@ -255,7 +255,7 @@ func (state *State) actionAddMessagesToMailbox(
 		if remMessageIDs := pkgutils.Filter(messageIDs, func(messageID db.MessageIDPair) bool {
 			return slices.Contains(haveMessageIDs, messageID.InternalID)
 		}); len(remMessageIDs) > 0 {
-			updates, err := state.actionRemoveMessagesFromMailboxUnchecked(ctx, tx, remMessageIDs, mboxID)
+			updates, err := state.actionRemoveMessagesFromMailboxLocal(ctx, tx, remMessageIDs, mboxID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -442,7 +442,7 @@ func (state *State) actionMoveMessagesOutOfRecoveryMailbox(
 	mboxID db.MailboxIDPair,
 	literals map[imap.InternalMessageID][]byte,
 ) ([]Update, []db.UIDWithFlags, error) {
-	var updates []Update
+	updates := make([]Update, 0, len(messageIDs))
 
 	ids := make([]db.MessageIDPair, 0, len(messageIDs))
 	oldInternalIDs := make([]imap.InternalMessageID, 0, len(messageIDs))
@@ -488,33 +488,25 @@ func (state *State) actionMoveMessagesOutOfRecoveryMailbox(
 	return updates, uidWithFlags, nil
 }
 
-// actionRemoveMessagesFromMailboxUnchecked is similar to actionRemoveMessagesFromMailbox, but it does not validate
-// the input for whether messages actually exist in the database or if the message set is empty. use this when you
-// have already validated the input beforehand (e.g.: actionAddMessagesToMailbox and actionRemoveMessagesFromMailbox).
-func (state *State) actionRemoveMessagesFromMailboxUnchecked(
+// actionRemoveMessagesFromMailboxLocal removes the messages from the mailbox in the local database only, without
+// informing the connector.
+//
+// Use it when remote state is already correct or a later call updates it.
+// The deduplication before a re-add (COPY, MOVE, APPEND operation) must stay local.
+// A remote removal there runs before the connector has validated the operation and can unlabel or permanently delete the message.
+func (state *State) actionRemoveMessagesFromMailboxLocal(
 	ctx context.Context,
 	tx db.Transaction,
 	messageIDs []db.MessageIDPair,
 	mboxID db.MailboxIDPair,
 ) ([]Update, error) {
-	var allUpdates []Update
+	internalIDs, _ := db.SplitMessageIDPairSlice(messageIDs)
 
-	internalIDs, remoteIDs := db.SplitMessageIDPairSlice(messageIDs)
-
-	if mboxID.InternalID != state.user.GetRecoveryMailboxID().InternalID {
-		updates, err := state.user.GetRemote().RemoveMessagesFromMailbox(ctx, tx, remoteIDs, mboxID.RemoteID)
-		if err != nil {
-			return nil, err
-		}
-
-		allUpdates = append(allUpdates, updates...)
-	} else {
+	if mboxID.InternalID == state.user.GetRecoveryMailboxID().InternalID {
 		state.user.GetRecoveredMessageHashesMap().Erase(internalIDs...)
 	}
 
-	updates, err := RemoveMessagesFromMailbox(ctx, tx, mboxID.InternalID, internalIDs)
-
-	return append(allUpdates, updates...), err
+	return RemoveMessagesFromMailbox(ctx, tx, mboxID.InternalID, internalIDs)
 }
 
 func (state *State) actionRemoveMessagesFromMailbox(
@@ -536,7 +528,22 @@ func (state *State) actionRemoveMessagesFromMailbox(
 		return nil, nil
 	}
 
-	return state.actionRemoveMessagesFromMailboxUnchecked(ctx, tx, messageIDs, mboxID)
+	allUpdates := make([]Update, 0, len(messageIDs))
+
+	if mboxID.InternalID != state.user.GetRecoveryMailboxID().InternalID {
+		_, remoteIDs := db.SplitMessageIDPairSlice(messageIDs)
+
+		updates, err := state.user.GetRemote().RemoveMessagesFromMailbox(ctx, tx, remoteIDs, mboxID.RemoteID)
+		if err != nil {
+			return nil, err
+		}
+
+		allUpdates = append(allUpdates, updates...)
+	}
+
+	updates, err := state.actionRemoveMessagesFromMailboxLocal(ctx, tx, messageIDs, mboxID)
+
+	return append(allUpdates, updates...), err
 }
 
 func (state *State) actionMoveMessages(
@@ -545,16 +552,10 @@ func (state *State) actionMoveMessages(
 	messageIDs []db.MessageIDPair,
 	mboxFromID, mboxToID db.MailboxIDPair,
 ) ([]Update, []db.UIDWithFlags, error) {
-	var allUpdates []Update
+	allUpdates := make([]Update, 0, len(messageIDs))
 
 	if mboxFromID.InternalID == mboxToID.InternalID {
-		updates, err := state.actionRemoveMessagesFromMailboxUnchecked(ctx, tx, messageIDs, mboxToID)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		allUpdates = append(allUpdates, updates...)
-
+		// actionAddMessagesToMailbox drops the existing copies first, so the re-add gets a fresh UID.
 		updates, uid, err := state.actionAddMessagesToMailbox(ctx, tx, messageIDs, mboxToID, false)
 		if err != nil {
 			return nil, nil, err
@@ -574,7 +575,7 @@ func (state *State) actionMoveMessages(
 		if remMessageIDs := pkgutils.Filter(messageIDs, func(messageID db.MessageIDPair) bool {
 			return slices.Contains(messageIDsToAdd, messageID.InternalID)
 		}); len(remMessageIDs) > 0 {
-			updates, err := state.actionRemoveMessagesFromMailboxUnchecked(ctx, tx, remMessageIDs, mboxToID)
+			updates, err := state.actionRemoveMessagesFromMailboxLocal(ctx, tx, remMessageIDs, mboxToID)
 			if err != nil {
 				return nil, nil, err
 			}
