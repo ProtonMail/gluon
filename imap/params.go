@@ -132,6 +132,11 @@ func (c *paramList) addNumber(writer parListWriter, v int) *paramList {
 }
 
 func (c *paramList) addMap(writer parListWriter, v map[string]string) *paramList {
+	// RFC 3501 section 9: body-fld-param is NIL or at least one pair.
+	if len(v) == 0 {
+		return c.addString(writer, "")
+	}
+
 	c.onWrite(writer)
 
 	keys := utils.Keys(v)

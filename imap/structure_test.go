@@ -86,6 +86,18 @@ func TestStructureNonASCIIFilenameIsLiteral(t *testing.T) {
 	)
 }
 
+func TestStructureDispositionWithoutParameters(t *testing.T) {
+	for _, disposition := range []string{"inline", "attachment"} {
+		t.Run(disposition, func(t *testing.T) {
+			parsed, err := NewParsedMessage([]byte("Content-Type: text/plain\r\nContent-Disposition: " + disposition + "\r\n\r\nbody"))
+			require.NoError(t, err)
+
+			require.Equal(t, `("text" "plain" NIL NIL NIL "7BIT" 4 1)`, parsed.Body)
+			require.Equal(t, `("text" "plain" NIL NIL NIL "7BIT" 4 1 NIL ("`+disposition+`" NIL) NIL NIL)`, parsed.Structure)
+		})
+	}
+}
+
 func TestStructureNoContentTypeParams(t *testing.T) {
 	const message = "Content-Type: text/plain\r\nContent-Transfer-Encoding: 7bit\r\n\r\nbody\r\n"
 

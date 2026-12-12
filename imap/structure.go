@@ -73,11 +73,7 @@ func structure(section *rfc822.Section, fields *paramList, writer *dualParListWr
 	fields.addString(writer, mimeSubType)
 
 	extWriter := writer.toSingleWriterFrom2nd()
-	if len(mimeParams) == 0 {
-		fields.addString(extWriter, "")
-	} else {
-		fields.addMap(extWriter, mimeParams)
-	}
+	fields.addMap(extWriter, mimeParams)
 	addDispInfo(fields, extWriter, header)
 	fields.addString(extWriter, header.Get("Content-Language")).
 		addString(extWriter, header.Get("Content-Location"))
@@ -99,14 +95,8 @@ func singlePartStructure(section *rfc822.Section, fields *paramList, writer *dua
 	featureFlagProvider := unleash.Get()
 	fields.
 		addString(writer, mimeType).
-		addString(writer, mimeSubType)
-
-	// Per RFC3501 if `body-field-params` should be NIL if empty
-	if len(mimeParams) == 0 {
-		fields.addString(writer, "")
-	} else {
-		fields.addMap(writer, mimeParams)
-	}
+		addString(writer, mimeSubType).
+		addMap(writer, mimeParams)
 
 	// Per RFC2045, if Content-Transfer-Encoding is missing, then we should assuume
 	// that the content is `7BIT`.

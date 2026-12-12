@@ -151,6 +151,20 @@ func TestFetchEnvelopeNonASCIIUsesLiterals(t *testing.T) {
 	})
 }
 
+func TestFetchBodyStructureWithoutDispositionParameters(t *testing.T) {
+	runOneToOneTestWithAuth(t, defaultServerOptions(t), func(c *testConnection, s *testSession) {
+		mailboxID := s.mailboxCreated("user", []string{"mbox1"})
+		const message = "Content-Type: text/plain\r\nContent-Description: a\tb\r\nContent-Disposition: inline\r\n\r\nbody"
+		s.messageCreated("user", mailboxID, []byte(message), time.Now())
+		s.flush("user")
+
+		c.C(`A001 EXAMINE mbox1`).OK(`A001`)
+		c.C(`A002 FETCH 1 (BODYSTRUCTURE)`)
+		c.S("* 1 FETCH (BODYSTRUCTURE (\"text\" \"plain\" NIL NIL {3}\r\na\tb \"7BIT\" 4 1 NIL (\"inline\" NIL) NIL NIL))")
+		c.OK(`A002`)
+	})
+}
+
 func TestFetchFlagsOnly(t *testing.T) {
 	runOneToOneTestClientWithAuth(t, defaultServerOptions(t), func(client *client.Client, _ *testSession) {
 		fillAndSelectAfternoonMeetingMailbox(t, client)
