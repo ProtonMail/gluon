@@ -71,9 +71,7 @@ func (s *Session) handleStore(ctx context.Context, tag string, cmd *command.Stor
 // handleStoreGmailLabels handles STORE commands with the X-GM-LABELS data item.
 // This translates Gmail label operations into connector label operations.
 func (s *Session) handleStoreGmailLabels(ctx context.Context, tag string, cmd *command.Store, mailbox *state.Mailbox, ch chan response.Response) (response.Response, error) {
-	add := cmd.Action == command.StoreActionAddFlags
-
-	if err := mailbox.StoreGmailLabels(ctx, cmd.SeqSet, cmd.Flags, add); errors.Is(err, state.ErrNoSuchMessage) {
+	if err := mailbox.StoreGmailLabels(ctx, cmd.SeqSet, cmd.Action, cmd.Flags); errors.Is(err, state.ErrNoSuchMessage) {
 		return response.Bad(tag).WithError(err), nil
 	} else if err != nil {
 		return nil, err

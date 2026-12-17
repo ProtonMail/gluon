@@ -120,6 +120,47 @@ func TestGmailLabelsMultipleMessages(t *testing.T) {
 	})
 }
 
+// Without a +/- prefix, STORE X-GM-LABELS replaces the label set, just as STORE
+// FLAGS replaces the flags.
+func TestGmailLabelsStoreReplace(t *testing.T) {
+	runOneToOneTestWithAuth(t, defaultServerOptions(t, withGmailExtension()), func(c *testConnection, _ *testSession) {
+		c.C("b001 CREATE saved-messages")
+		c.S("b001 OK CREATE")
+
+		c.doAppend(`saved-messages`, buildRFC5322TestLiteral(`To: 1@pm.me`)).expect("OK")
+		c.doAppend(`saved-messages`, buildRFC5322TestLiteral(`To: 2@pm.me`)).expect("OK")
+
+		c.C(`A001 SELECT saved-messages`)
+		c.Se(`A001 OK [READ-WRITE] SELECT`)
+
+		// Only the first message starts out with labels.
+		c.C(`A002 STORE 1 +X-GM-LABELS ("Invoices" "Paperless")`)
+		c.OK(`A002`)
+
+		// "Paperless" stays, "Invoices" goes and "Archive" is new.
+		c.C(`A003 STORE 1:2 X-GM-LABELS ("Paperless" "Archive")`)
+		c.OK(`A003`)
+
+		c.C(`A004 FETCH 1:2 (X-GM-LABELS)`)
+		c.S(
+			`* 1 FETCH (X-GM-LABELS ("Archive" "Paperless"))`,
+			`* 2 FETCH (X-GM-LABELS ("Archive" "Paperless"))`,
+		)
+		c.OK(`A004`)
+
+		// An empty list clears the labels, but only on the addressed message.
+		c.C(`A005 STORE 1 X-GM-LABELS ()`)
+		c.OK(`A005`)
+
+		c.C(`A006 FETCH 1:2 (X-GM-LABELS)`)
+		c.S(
+			`* 1 FETCH (X-GM-LABELS ())`,
+			`* 2 FETCH (X-GM-LABELS ("Archive" "Paperless"))`,
+		)
+		c.OK(`A006`)
+	})
+}
+
 // SEARCH X-GM-LABELS and its negation are how Paperless-NGX finds untagged mail
 // (NOT X-GM-LABELS "<tag>") and verifies tagging. The connector pushes the label
 // mailbox + membership asynchronously, so we flush before searching.

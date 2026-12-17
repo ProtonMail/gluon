@@ -40,9 +40,8 @@ func TestParser_StoreCommandRemoveGmailLabels(t *testing.T) {
 	require.Equal(t, expected, cmd)
 }
 
-// STORE X-GM-LABELS without a +/- prefix parses as StoreActionSetFlags. Note
-// that the session handler currently treats anything other than AddFlags as a
-// removal (see handleStoreGmailLabels) — this test pins the parse only.
+// STORE X-GM-LABELS without a +/- prefix parses as StoreActionSetFlags, which
+// replaces the label set.
 func TestParser_StoreCommandSetGmailLabels(t *testing.T) {
 	expected := Command{Tag: "tag", Payload: &Store{
 		SeqSet:   []SeqRange{{Begin: 1, End: 1}},

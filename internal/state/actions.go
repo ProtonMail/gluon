@@ -708,3 +708,49 @@ func (state *State) actionRemoveGmailLabels(
 
 	return state.user.GetRemote().SetGmailLabels(ctx, tx, messageIDs, labels, false)
 }
+
+// actionSetGmailLabels replaces the Gmail-style labels of each message with the given ones.
+func (state *State) actionSetGmailLabels(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	labels []string,
+) ([]Update, error) {
+	// Group the messages by the label they have to lose, so that each label takes one call rather than
+	// one call per message.
+	surplus := make(map[string][]snapMsgWithSeq)
+
+	for _, sm := range messages {
+		if ids.IsRecoveredRemoteMessageID(sm.ID.RemoteID) {
+			continue
+		}
+
+		current, err := state.user.GetRemote().GetGmailLabels(ctx, sm.ID.RemoteID)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, label := range current {
+			if !slices.Contains(labels, label) {
+				surplus[label] = append(surplus[label], sm)
+			}
+		}
+	}
+
+	// Add before removing: if a call fails halfway, the messages keep too many labels rather than too few.
+	allUpdates, err := state.actionAddGmailLabels(ctx, tx, messages, labels)
+	if err != nil {
+		return nil, err
+	}
+
+	for label, messages := range surplus {
+		updates, err := state.actionRemoveGmailLabels(ctx, tx, messages, []string{label})
+		if err != nil {
+			return nil, err
+		}
+
+		allUpdates = append(allUpdates, updates...)
+	}
+
+	return allUpdates, nil
+}
