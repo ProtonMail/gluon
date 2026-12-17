@@ -852,7 +852,10 @@ func buildSearchOpGmailLabels(ctx context.Context, m *Mailbox, key *command.Sear
 
 	if err := stateDBRead(ctx, m.state, func(ctx context.Context, client db.ReadOnly) error {
 		internalMboxID, err := client.GetMailboxIDFromRemoteID(ctx, remoteMailboxID)
-		if err != nil {
+		if db.IsErrNotFound(err) {
+			// The label has not been synced yet, so no local message carries it.
+			return nil
+		} else if err != nil {
 			return err
 		}
 
@@ -868,7 +871,8 @@ func buildSearchOpGmailLabels(ctx context.Context, m *Mailbox, key *command.Sear
 
 		return nil
 	}); err != nil {
-		return newBuildSearchOpResult(noMatch), nil
+		// Not the same as "no match", which would make NOT X-GM-LABELS match every message.
+		return nil, err
 	}
 
 	// O(1) set lookup per message — no API calls.

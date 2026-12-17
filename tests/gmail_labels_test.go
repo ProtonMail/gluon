@@ -1,11 +1,16 @@
 package tests
 
 import (
+	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ProtonMail/gluon/connector"
+	"github.com/ProtonMail/gluon/db"
 	"github.com/ProtonMail/gluon/imap"
+	"github.com/ProtonMail/gluon/internal/db_impl"
 )
 
 // These integration tests exercise the X-GM-EXT-1 Gmail label extension
@@ -195,6 +200,95 @@ func TestGmailLabelsSearchRoundTrip(t *testing.T) {
 		c.C(`A005 SEARCH NOT X-GM-LABELS "Paperless"`)
 		c.S(`* SEARCH 2`)
 		c.OK(`A005`)
+	})
+}
+
+// failingLookupDB wraps a database so that a test can make the mailbox lookup
+// behind SEARCH X-GM-LABELS fail on demand.
+type failingLookupDB struct {
+	db.ClientInterface
+
+	lookupErr atomic.Pointer[error]
+}
+
+func (f *failingLookupDB) New(path string, userID string) (db.Client, bool, error) {
+	client, isNew, err := f.ClientInterface.New(path, userID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return &failingLookupClient{Client: client, parent: f}, isNew, nil
+}
+
+type failingLookupClient struct {
+	db.Client
+
+	parent *failingLookupDB
+}
+
+func (c *failingLookupClient) Read(ctx context.Context, op func(context.Context, db.ReadOnly) error) error {
+	return c.Client.Read(ctx, func(ctx context.Context, read db.ReadOnly) error {
+		return op(ctx, &failingLookupReadOnly{ReadOnly: read, parent: c.parent})
+	})
+}
+
+type failingLookupReadOnly struct {
+	db.ReadOnly
+
+	parent *failingLookupDB
+}
+
+func (r *failingLookupReadOnly) GetMailboxIDFromRemoteID(ctx context.Context, mboxID imap.MailboxID) (imap.InternalMailboxID, error) {
+	if err := r.parent.lookupErr.Load(); err != nil {
+		return 0, *err
+	}
+
+	return r.ReadOnly.GetMailboxIDFromRemoteID(ctx, mboxID)
+}
+
+// A database failure must fail the SEARCH. Reporting "no matches" instead would
+// turn NOT X-GM-LABELS, the dedupe query Paperless-NGX issues, into "no message
+// is tagged yet".
+func TestGmailLabelsSearchDatabaseFailure(t *testing.T) {
+	database := &failingLookupDB{ClientInterface: db_impl.NewSQLiteDB()}
+	options := defaultServerOptions(t, withGmailExtension(), withDatabase(database))
+
+	runOneToOneTestWithAuth(t, options, func(c *testConnection, s *testSession) {
+		c.C("b001 CREATE saved-messages")
+		c.S("b001 OK CREATE")
+
+		c.doAppend(`saved-messages`, buildRFC5322TestLiteral(`To: 1@pm.me`)).expect("OK")
+
+		c.C(`A001 SELECT saved-messages`)
+		c.Se(`A001 OK [READ-WRITE] SELECT`)
+
+		c.C(`A002 STORE 1 +X-GM-LABELS ("Paperless")`)
+		c.OK(`A002`)
+
+		s.flush("user")
+
+		lookupErr := errors.New("simulated database failure")
+		database.lookupErr.Store(&lookupErr)
+
+		c.C(`A003 SEARCH X-GM-LABELS "Paperless"`)
+		c.Sx(`A003 NO`)
+
+		c.C(`A004 SEARCH NOT X-GM-LABELS "Paperless"`)
+		c.Sx(`A004 NO`)
+
+		// A label whose mailbox has not been synced yet is not a failure: no local
+		// message can carry it.
+		database.lookupErr.Store(&db.ErrNotFound)
+
+		c.C(`A005 SEARCH X-GM-LABELS "Paperless"`)
+		c.S(`* SEARCH`)
+		c.OK(`A005`)
+
+		database.lookupErr.Store(nil)
+
+		c.C(`A006 SEARCH NOT X-GM-LABELS "Paperless"`)
+		c.S(`* SEARCH`)
+		c.OK(`A006`)
 	})
 }
 
