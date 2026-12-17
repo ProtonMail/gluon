@@ -664,3 +664,93 @@ func (state *State) actionSetMessageFlags(
 
 	return state.applyMessageFlagsSet(ctx, tx, internalMessageIDs, setFlags)
 }
+
+// actionAddGmailLabels adds Gmail-style labels to messages via the connector.
+func (state *State) actionAddGmailLabels(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	labels []string,
+) ([]Update, error) {
+	messageIDs := make([]imap.MessageID, 0, len(messages))
+
+	for _, sm := range messages {
+		if !ids.IsRecoveredRemoteMessageID(sm.ID.RemoteID) {
+			messageIDs = append(messageIDs, sm.ID.RemoteID)
+		}
+	}
+
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+
+	return state.user.GetRemote().SetGmailLabels(ctx, tx, messageIDs, labels, true)
+}
+
+// actionRemoveGmailLabels removes Gmail-style labels from messages via the connector.
+func (state *State) actionRemoveGmailLabels(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	labels []string,
+) ([]Update, error) {
+	messageIDs := make([]imap.MessageID, 0, len(messages))
+
+	for _, sm := range messages {
+		if !ids.IsRecoveredRemoteMessageID(sm.ID.RemoteID) {
+			messageIDs = append(messageIDs, sm.ID.RemoteID)
+		}
+	}
+
+	if len(messageIDs) == 0 {
+		return nil, nil
+	}
+
+	return state.user.GetRemote().SetGmailLabels(ctx, tx, messageIDs, labels, false)
+}
+
+// actionSetGmailLabels replaces the Gmail-style labels of each message with the given ones.
+func (state *State) actionSetGmailLabels(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	labels []string,
+) ([]Update, error) {
+	// Group the messages by the label they have to lose, so that each label takes one call rather than
+	// one call per message.
+	surplus := make(map[string][]snapMsgWithSeq)
+
+	for _, sm := range messages {
+		if ids.IsRecoveredRemoteMessageID(sm.ID.RemoteID) {
+			continue
+		}
+
+		current, err := state.user.GetRemote().GetGmailLabels(ctx, sm.ID.RemoteID)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, label := range current {
+			if !slices.Contains(labels, label) {
+				surplus[label] = append(surplus[label], sm)
+			}
+		}
+	}
+
+	// Add before removing: if a call fails halfway, the messages keep too many labels rather than too few.
+	allUpdates, err := state.actionAddGmailLabels(ctx, tx, messages, labels)
+	if err != nil {
+		return nil, err
+	}
+
+	for label, messages := range surplus {
+		updates, err := state.actionRemoveGmailLabels(ctx, tx, messages, []string{label})
+		if err != nil {
+			return nil, err
+		}
+
+		allUpdates = append(allUpdates, updates...)
+	}
+
+	return allUpdates, nil
+}

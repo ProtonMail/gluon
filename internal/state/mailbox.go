@@ -427,6 +427,30 @@ func (m *Mailbox) Store(ctx context.Context, seqSet []command.SeqRange, action c
 	})
 }
 
+// StoreGmailLabels handles STORE X-GM-LABELS commands by routing to the connector's
+// Gmail label handler. Labels are applied/removed/replaced without affecting folder membership.
+func (m *Mailbox) StoreGmailLabels(ctx context.Context, seqSet []command.SeqRange, action command.StoreAction, labels []string) error {
+	messages, err := m.snap.getMessagesInRange(ctx, seqSet)
+	if err != nil {
+		return err
+	}
+
+	return stateDBWrite(ctx, m.state, func(ctx context.Context, tx db.Transaction) ([]Update, error) {
+		switch action {
+		case command.StoreActionAddFlags:
+			return m.state.actionAddGmailLabels(ctx, tx, messages, labels)
+
+		case command.StoreActionRemFlags:
+			return m.state.actionRemoveGmailLabels(ctx, tx, messages, labels)
+
+		case command.StoreActionSetFlags:
+			return m.state.actionSetGmailLabels(ctx, tx, messages, labels)
+		}
+
+		return nil, fmt.Errorf("unknown label action")
+	})
+}
+
 func (m *Mailbox) Expunge(ctx context.Context, seq []command.SeqRange) error {
 	var msgIDs []db.MessageIDPair
 
