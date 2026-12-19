@@ -12,6 +12,9 @@ var (
 	ErrCondStoreUnavailable = errors.New("CONDSTORE is not available")
 	ErrQResyncNotEnabled    = errors.New("QRESYNC is not enabled")
 	ErrEnableUnavailable    = errors.New("ENABLE is not available")
+
+	ErrVanishedWithoutUID          = errors.New("the VANISHED modifier requires UID FETCH")
+	ErrVanishedWithoutChangedSince = errors.New("the VANISHED modifier requires CHANGEDSINCE")
 )
 
 // requireCondStore enables CONDSTORE for the session without telling the client about it. It returns
@@ -84,7 +87,9 @@ func searchKeysUseModSeq(keys []command.SearchKey) bool {
 // enableCondStore, which refers to the previously selected mailbox, is not wanted here. It returns a tagged BAD
 // response as error.
 func (s *Session) checkSelectParams(tag string, condStore, qResync bool) error {
-	if qResync {
+	// The QRESYNC parameter is only valid after the client enabled QRESYNC (RFC 7162 section 3.2.3). Enabling QRESYNC
+	// also enabled CONDSTORE.
+	if qResync && !s.state.QResyncEnabled() {
 		return response.Bad(tag).WithError(ErrQResyncNotEnabled)
 	}
 

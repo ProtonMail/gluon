@@ -36,6 +36,18 @@ func (fc *fetchContext) parse() *rfc822.Section {
 }
 
 func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan response.Response) error {
+	// The expunged messages of the UID set are reported before any FETCH response (RFC 7162 section 3.2.6).
+	if cmd.Vanished && cmd.ChangedSince != nil {
+		vanished, err := m.vanishedUIDs(ctx, cmd.SeqSet, *cmd.ChangedSince)
+		if err != nil {
+			return err
+		}
+
+		if len(vanished) > 0 {
+			ch <- response.Vanished(vanished).WithEarlier()
+		}
+	}
+
 	snapMessages, err := m.snap.getMessagesInRange(ctx, cmd.SeqSet)
 	if err != nil {
 		return err
@@ -144,7 +156,13 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 
 		if !wantModSeq {
 			operations = append(operations, fetchModSeq)
+			wantModSeq = true
 		}
+	}
+
+	// Clients that enabled QRESYNC get the mod-sequence in the responses to UID FETCH (RFC 7162 section 3.2.4).
+	if contexts.IsUID(ctx) && m.state.QResyncEnabled() && !wantModSeq {
+		operations = append(operations, fetchModSeq)
 	}
 
 	// Clients that enabled CONDSTORE expect the UID in each FETCH response (RFC 7162 section 3.2.4).

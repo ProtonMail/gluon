@@ -160,6 +160,10 @@ func newUser(
 		log.WithError(err).Error("Failed to cleanup stale store data")
 	}
 
+	if err := user.pruneExpungedMessages(ctx); err != nil {
+		log.WithError(err).Error("Failed to prune expunged message records")
+	}
+
 	user.updateWG.Add(1)
 
 	featureFlagProvider := unleash.Get()
@@ -251,6 +255,13 @@ func (user *user) deleteAllMessagesMarkedDeleted(ctx context.Context) error {
 	}
 
 	return user.store.Delete(ids...)
+}
+
+// pruneExpungedMessages limits the records of expunged messages that are kept for QRESYNC clients.
+func (user *user) pruneExpungedMessages(ctx context.Context) error {
+	return user.db.Write(ctx, func(ctx context.Context, tx db.Transaction) error {
+		return tx.PruneMailboxExpunged(ctx, db.DefaultExpungedKeepPerMailbox)
+	})
 }
 
 func (user *user) queueStateUpdate(updates ...state.Update) {

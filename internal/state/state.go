@@ -52,6 +52,9 @@ type State struct {
 	// condStore indicates whether the client enabled CONDSTORE (RFC 7162) in this session.
 	condStore atomic.Bool
 
+	// qresync indicates whether the client enabled QRESYNC (RFC 7162) in this session.
+	qresync atomic.Bool
+
 	imapLimits limits.IMAP
 
 	panicHandler async.PanicHandler
@@ -585,6 +588,19 @@ func (state *State) EnableCondStore() bool {
 // CondStoreEnabled reports whether CONDSTORE was enabled for this state.
 func (state *State) CondStoreEnabled() bool {
 	return state.condStore.Load()
+}
+
+// EnableQResync enables QRESYNC (RFC 7162) for this state, which implies CONDSTORE. It returns true if QRESYNC was not
+// enabled before.
+func (state *State) EnableQResync() bool {
+	state.condStore.Store(true)
+
+	return state.qresync.CompareAndSwap(false, true)
+}
+
+// QResyncEnabled reports whether QRESYNC was enabled for this state.
+func (state *State) QResyncEnabled() bool {
+	return state.qresync.Load()
 }
 
 // SelectedHighestModSeq returns the highest mod-sequence of the selected mailbox that the client has been told about.

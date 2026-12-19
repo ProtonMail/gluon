@@ -22,7 +22,18 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 	}
 
 	if cmd.Vanished {
-		return response.Bad(tag).WithError(ErrQResyncNotEnabled), nil
+		// The VANISHED modifier is only valid for UID FETCH with CHANGEDSINCE once QRESYNC is enabled (RFC 7162
+		// section 3.2.6).
+		switch {
+		case !s.state.QResyncEnabled():
+			return response.Bad(tag).WithError(ErrQResyncNotEnabled), nil
+
+		case !contexts.IsUID(ctx):
+			return response.Bad(tag).WithError(ErrVanishedWithoutUID), nil
+
+		case cmd.ChangedSince == nil:
+			return response.Bad(tag).WithError(ErrVanishedWithoutChangedSince), nil
+		}
 	}
 
 	if fetchEnablesCondStore(cmd) {

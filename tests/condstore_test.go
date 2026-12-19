@@ -139,7 +139,7 @@ func TestCondStoreCapabilities(t *testing.T) {
 		c.C("A003 LOGIN user pass").OK("A003")
 
 		c.C("A004 CAPABILITY")
-		c.S(`* CAPABILITY AUTH=PLAIN CONDSTORE ENABLE ID IDLE IMAP4rev1 MOVE STARTTLS UIDPLUS UNSELECT`)
+		c.S(`* CAPABILITY AUTH=PLAIN CONDSTORE ENABLE ID IDLE IMAP4rev1 MOVE QRESYNC STARTTLS UIDPLUS UNSELECT`)
 		c.OK("A004")
 	})
 }
@@ -197,13 +197,6 @@ func TestEnable(t *testing.T) {
 
 		c.C("A002 ENABLE")
 		c.BAD("A002")
-	})
-
-	runOneToOneTestWithAuth(t, defaultServerOptions(t), func(c *testConnection, _ *testSession) {
-		// QRESYNC is not available yet, so it is ignored like any unknown capability.
-		c.C("A001 ENABLE QRESYNC")
-		c.S("* ENABLED")
-		c.OK("A001")
 	})
 }
 

@@ -65,6 +65,18 @@ func (s *Session) handleSelect(ctx context.Context, tag string, cmd *command.Sel
 			ch <- response.Ok().WithItems(highestModSeqItem(highestModSeq)).WithMessage("Highest")
 		}
 
+		if cmd.QResync != nil {
+			// The responses follow the HIGHESTMODSEQ and precede the tagged OK (RFC 7162 section 3.2.5).
+			responses, err := mailbox.QResync(ctx, cmd.QResync)
+			if err != nil {
+				return err
+			}
+
+			for _, res := range responses {
+				ch <- res
+			}
+		}
+
 		return nil
 	}); err != nil {
 		return err

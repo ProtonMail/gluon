@@ -45,9 +45,16 @@ func (s *Session) handleMove(ctx context.Context, tag string, cmd *command.Move,
 		ch <- response.Ok().WithItems(item)
 	}
 
+	issued := mailbox.ExpungeIssued()
+
 	if err := flush(ctx, mailbox, true, ch); err != nil {
 		return nil, err
 	}
 
-	return response.Ok(tag).WithMessage(okMessage(ctx)), nil
+	items, err := s.highestModSeqAfterExpunge(ctx, mailbox, issued)
+	if err != nil {
+		return nil, err
+	}
+
+	return response.Ok(tag).WithItems(items...).WithMessage(okMessage(ctx)), nil
 }

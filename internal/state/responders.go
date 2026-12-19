@@ -267,6 +267,12 @@ func (u *expunge) handle(ctx context.Context, snap *snapshot, _ StateID) ([]resp
 		return nil, nil, err
 	}
 
+	// The UID is gone once the message was removed from the snapshot.
+	uid, err := snap.getMessageUID(u.messageID)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	if err := snap.expungeMessage(u.messageID); err != nil {
 		return nil, nil, err
 	}
@@ -276,6 +282,11 @@ func (u *expunge) handle(ctx context.Context, snap *snapshot, _ StateID) ([]resp
 	// When handling a CLOSE command, EXPUNGE responses are not sent.
 	if contexts.IsClose(ctx) {
 		return nil, nil, nil
+	}
+
+	// Clients that enabled QRESYNC are told about UIDs instead of sequence numbers (RFC 7162 section 3.2.10).
+	if snap.state != nil && snap.state.QResyncEnabled() {
+		return []response.Response{response.Vanished([]imap.UID{uid})}, nil, nil
 	}
 
 	return []response.Response{response.Expunge(seq)}, nil, nil

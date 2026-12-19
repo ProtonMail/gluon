@@ -17,15 +17,42 @@ func (s *Session) handleEnable(_ context.Context, tag string, cmd *command.Enabl
 		return response.Bad(tag).WithError(ErrEnableUnavailable)
 	}
 
-	var enabled []string
+	var (
+		enabled []string
+
+		// condStoreNew is true if CONDSTORE was enabled by this command, no matter by which capability.
+		condStoreNew bool
+	)
+
+	// QRESYNC implies CONDSTORE. Both are reported if the client asked for both, no matter in which order, so that
+	// ENABLE QRESYNC CONDSTORE and ENABLE CONDSTORE QRESYNC lead to the same state (RFC 7162 section 3.2.3).
+	requested := make(map[imap.Capability]struct{}, len(cmd.Capabilities))
 
 	for _, name := range cmd.Capabilities {
-		if imap.Capability(strings.ToUpper(name)) == imap.CONDSTORE && s.state.EnableCondStore() {
+		requested[imap.Capability(strings.ToUpper(name))] = struct{}{}
+	}
+
+	if _, ok := requested[imap.QRESYNC]; ok && s.qresyncAvailable {
+		if s.state.EnableCondStore() {
+			condStoreNew = true
+		}
+
+		if s.state.EnableQResync() {
+			enabled = append(enabled, string(imap.QRESYNC))
+		}
+	}
+
+	if _, ok := requested[imap.CONDSTORE]; ok {
+		if s.state.EnableCondStore() {
+			condStoreNew = true
+		}
+
+		if condStoreNew {
 			enabled = append(enabled, string(imap.CONDSTORE))
 		}
 	}
 
-	if len(enabled) > 0 {
+	if condStoreNew {
 		sendSelectedHighestModSeq(s, ch)
 	}
 
