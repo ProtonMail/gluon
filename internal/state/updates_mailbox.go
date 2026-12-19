@@ -36,7 +36,7 @@ func MoveMessagesFromMailbox(
 	}
 
 	if mboxFromID != mboxToID && removeOldMessages {
-		if err := tx.RemoveMessagesFromMailbox(ctx, mboxFromID, messageIDsInternal); err != nil {
+		if _, err := tx.RemoveMessagesFromMailbox(ctx, mboxFromID, messageIDsInternal); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -104,7 +104,7 @@ func AddMessagesToMailbox(ctx context.Context,
 // RemoveMessagesFromMailbox removes the messages from the given mailbox.
 func RemoveMessagesFromMailbox(ctx context.Context, tx db.Transaction, mboxID imap.InternalMailboxID, messageIDs []imap.InternalMessageID) ([]Update, error) {
 	if len(messageIDs) > 0 {
-		if err := tx.RemoveMessagesFromMailbox(ctx, mboxID, messageIDs); err != nil {
+		if _, err := tx.RemoveMessagesFromMailbox(ctx, mboxID, messageIDs); err != nil {
 			return nil, err
 		}
 	}

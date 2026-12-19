@@ -9,6 +9,9 @@ import (
 
 const ChunkLimit = 1000
 
+// DefaultExpungedKeepPerMailbox is the default number of expunge records that are kept per mailbox when pruning.
+const DefaultExpungedKeepPerMailbox = 10000
+
 type Client interface {
 	Init(ctx context.Context, generator imap.UIDValidityGenerator) error
 	Read(ctx context.Context, op func(context.Context, ReadOnly) error) error

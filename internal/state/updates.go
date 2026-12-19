@@ -170,7 +170,7 @@ func (state *State) applyMessageFlagsAdded(ctx context.Context,
 	flagStateUpdate := newMessageFlagsComboStateUpdate()
 
 	if addFlags.ContainsUnchecked(imap.FlagDeletedLowerCase) {
-		if err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, true); err != nil {
+		if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, true); err != nil {
 			return nil, err
 		}
 
@@ -189,7 +189,7 @@ func (state *State) applyMessageFlagsAdded(ctx context.Context,
 			}
 		}
 
-		if err := tx.AddFlagToMessages(ctx, messagesToFlag, flag); err != nil {
+		if _, _, err := tx.AddFlagToMessages(ctx, messagesToFlag, flag); err != nil {
 			return nil, err
 		}
 
@@ -318,7 +318,7 @@ func (state *State) applyMessageFlagsRemoved(ctx context.Context,
 	flagStateUpdate := newMessageFlagsComboStateUpdate()
 
 	if remFlags.ContainsUnchecked(imap.FlagDeletedLowerCase) {
-		if err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, false); err != nil {
+		if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, false); err != nil {
 			return nil, err
 		}
 
@@ -337,7 +337,7 @@ func (state *State) applyMessageFlagsRemoved(ctx context.Context,
 			}
 		}
 
-		if err := tx.RemoveFlagFromMessages(ctx, messagesToFlag, flag); err != nil {
+		if _, _, err := tx.RemoveFlagFromMessages(ctx, messagesToFlag, flag); err != nil {
 			return nil, err
 		}
 
@@ -465,11 +465,11 @@ func (state *State) applyMessageFlagsSet(ctx context.Context,
 		setFlags.AddToSelf(imap.ForwardFlagList...)
 	}
 
-	if err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, setFlags.Contains(imap.FlagDeleted)); err != nil {
+	if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, setFlags.Contains(imap.FlagDeleted)); err != nil {
 		return nil, err
 	}
 
-	if err := tx.SetFlagsOnMessages(ctx, messageIDs, setFlags.Remove(imap.FlagDeleted)); err != nil {
+	if _, _, err := tx.SetFlagsOnMessages(ctx, messageIDs, setFlags.Remove(imap.FlagDeleted)); err != nil {
 		return nil, err
 	}
 

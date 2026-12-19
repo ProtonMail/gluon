@@ -13,6 +13,7 @@ import (
 	"github.com/ProtonMail/gluon/internal/db_impl/sqlite3/utils"
 	v1 "github.com/ProtonMail/gluon/internal/db_impl/sqlite3/v1"
 	v2 "github.com/ProtonMail/gluon/internal/db_impl/sqlite3/v2"
+	v4 "github.com/ProtonMail/gluon/internal/db_impl/sqlite3/v4"
 	"github.com/bradenaw/juniper/xmaps"
 	"github.com/bradenaw/juniper/xslices"
 )
@@ -261,7 +262,7 @@ func (r readOps) GetMailboxMessageCountAndUID(ctx context.Context, mboxID imap.I
 
 func (r readOps) GetMailboxMessageForNewSnapshot(ctx context.Context, mboxID imap.InternalMailboxID) ([]db.SnapshotMessageResult, error) {
 	query := fmt.Sprintf("SELECT `m`.`%[1]v`, GROUP_CONCAT(`f`.`%[2]v`) AS `flags`, `m`.`%[3]v`, `m`.`%[4]v`, "+
-		"`m`.`%[5]v`, `m`.`%[6]v` FROM %[9]v AS m "+
+		"`m`.`%[5]v`, `m`.`%[6]v`, `m`.`%[10]v` FROM %[9]v AS m "+
 		"LEFT JOIN `%[7]v` AS f ON `f`.`%[8]v` = `m`.`%[6]v` "+
 		"GROUP BY `m`.`%[6]v` ORDER BY `m`.`%[5]v`",
 		v1.MailboxMessagesFieldMessageRemoteID,
@@ -273,13 +274,14 @@ func (r readOps) GetMailboxMessageForNewSnapshot(ctx context.Context, mboxID ima
 		v1.MessageFlagsTableName,
 		v1.MessageFlagsFieldMessageID,
 		v1.MailboxMessageTableName(mboxID),
+		v4.MailboxMessagesFieldModSeq,
 	)
 
 	return utils.MapQueryRowsFn(ctx, r.qw, query, func(scanner utils.RowScanner) (db.SnapshotMessageResult, error) {
 		var r db.SnapshotMessageResult
 		var flags sql.NullString
 
-		if err := scanner.Scan(&r.RemoteID, &flags, &r.Recent, &r.Deleted, &r.UID, &r.InternalID); err != nil {
+		if err := scanner.Scan(&r.RemoteID, &flags, &r.Recent, &r.Deleted, &r.UID, &r.InternalID, &r.ModSeq); err != nil {
 			return db.SnapshotMessageResult{}, err
 		}
 
@@ -350,7 +352,7 @@ func (r readOps) GetMailboxMessageUIDsWithFlagsAfterAddOrUIDBump(ctx context.Con
 
 	for _, chunk := range xslices.Chunk(messageIDs, db.ChunkLimit) {
 		query := fmt.Sprintf("SELECT `m`.`%[1]v`, GROUP_CONCAT(`f`.`%[2]v`) AS `flags`, `m`.`%[3]v`, `m`.`%[4]v`, "+
-			"`m`.`%[5]v`, `m`.`%[6]v` FROM %[9]v AS m "+
+			"`m`.`%[5]v`, `m`.`%[6]v`, `m`.`%[11]v` FROM %[9]v AS m "+
 			"LEFT JOIN `%[7]v` AS f ON `f`.`%[8]v` = `m`.`%[6]v` "+
 			"WHERE `m`.`%[6]v` IN (%[10]v) "+
 			"GROUP BY `m`.`%[6]v` ORDER BY `m`.`%[5]v`",
@@ -364,6 +366,7 @@ func (r readOps) GetMailboxMessageUIDsWithFlagsAfterAddOrUIDBump(ctx context.Con
 			v1.MessageFlagsFieldMessageID,
 			v1.MailboxMessageTableName(mboxID),
 			utils.GenSQLIn(len(chunk)),
+			v4.MailboxMessagesFieldModSeq,
 		)
 
 		args := utils.MapSliceToAny(chunk)
@@ -372,7 +375,7 @@ func (r readOps) GetMailboxMessageUIDsWithFlagsAfterAddOrUIDBump(ctx context.Con
 			var r db.UIDWithFlags
 			var flags sql.NullString
 
-			if err := scanner.Scan(&r.RemoteID, &flags, &r.Recent, &r.Deleted, &r.UID, &r.InternalID); err != nil {
+			if err := scanner.Scan(&r.RemoteID, &flags, &r.Recent, &r.Deleted, &r.UID, &r.InternalID, &r.ModSeq); err != nil {
 				return db.UIDWithFlags{}, err
 			}
 
@@ -653,4 +656,86 @@ func (r readOps) GetAllMailboxesNameAndRemoteID(ctx context.Context) ([]db.Mailb
 
 		return r, nil
 	})
+}
+
+func (r readOps) GetMailboxHighestModSeq(ctx context.Context, mboxID imap.InternalMailboxID) (imap.ModSeq, error) {
+	query := fmt.Sprintf("SELECT `%v` FROM %v WHERE `%v` = ?",
+		v4.MailboxModSeqFieldHighestModSeq,
+		v4.MailboxModSeqTableName,
+		v4.MailboxModSeqFieldMailboxID,
+	)
+
+	return utils.MapQueryRow[imap.ModSeq](ctx, r.qw, query, mboxID)
+}
+
+func (r readOps) GetMailboxMessagesModSeq(
+	ctx context.Context,
+	mboxID imap.InternalMailboxID,
+	messageIDs []imap.InternalMessageID,
+) (map[imap.InternalMessageID]imap.ModSeq, error) {
+	result := make(map[imap.InternalMessageID]imap.ModSeq, len(messageIDs))
+
+	for _, chunk := range xslices.Chunk(messageIDs, db.ChunkLimit) {
+		query := fmt.Sprintf("SELECT `%v`, `%v` FROM %v WHERE `%v` IN (%v)",
+			v1.MailboxMessagesFieldMessageID,
+			v4.MailboxMessagesFieldModSeq,
+			v1.MailboxMessageTableName(mboxID),
+			v1.MailboxMessagesFieldMessageID,
+			utils.GenSQLIn(len(chunk)),
+		)
+
+		type entry struct {
+			id     imap.InternalMessageID
+			modSeq imap.ModSeq
+		}
+
+		entries, err := utils.MapQueryRowsFn(ctx, r.qw, query, func(scanner utils.RowScanner) (entry, error) {
+			var e entry
+
+			err := scanner.Scan(&e.id, &e.modSeq)
+
+			return e, err
+		}, utils.MapSliceToAny(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, e := range entries {
+			result[e.id] = e.modSeq
+		}
+	}
+
+	return result, nil
+}
+
+func (r readOps) GetMailboxExpungedUIDsSince(
+	ctx context.Context,
+	mboxID imap.InternalMailboxID,
+	since imap.ModSeq,
+) ([]imap.UID, bool, error) {
+	floorQuery := fmt.Sprintf("SELECT `%v` FROM %v WHERE `%v` = ?",
+		v4.MailboxModSeqFieldExpungeFloorModSeq,
+		v4.MailboxModSeqTableName,
+		v4.MailboxModSeqFieldMailboxID,
+	)
+
+	floor, err := utils.MapQueryRow[imap.ModSeq](ctx, r.qw, floorQuery, mboxID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	uidsQuery := fmt.Sprintf("SELECT `%v` FROM %v WHERE `%v` = ? AND `%v` > ? ORDER BY `%v`",
+		v4.MailboxExpungedFieldUID,
+		v4.MailboxExpungedTableName,
+		v4.MailboxExpungedFieldMailboxID,
+		v4.MailboxExpungedFieldModSeq,
+		v4.MailboxExpungedFieldUID,
+	)
+
+	uids, err := utils.MapQueryRows[imap.UID](ctx, r.qw, uidsQuery, mboxID, since)
+	if err != nil {
+		return nil, false, err
+	}
+
+	return uids, since >= floor, nil
 }

@@ -55,6 +55,17 @@ type MailboxReadOps interface {
 
 	GetMailboxMessageForNewSnapshot(ctx context.Context, mboxID imap.InternalMailboxID) ([]SnapshotMessageResult, error)
 
+	// GetMailboxHighestModSeq returns the highest mod-sequence of the mailbox.
+	GetMailboxHighestModSeq(ctx context.Context, mboxID imap.InternalMailboxID) (imap.ModSeq, error)
+
+	// GetMailboxMessagesModSeq returns the current mod-sequence of each of the given messages that is part of the mailbox.
+	GetMailboxMessagesModSeq(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []imap.InternalMessageID) (map[imap.InternalMessageID]imap.ModSeq, error)
+
+	// GetMailboxExpungedUIDsSince returns the sorted UIDs of the messages expunged from the mailbox after the given
+	// mod-sequence. The returned flag is false if expunge records newer than the given mod-sequence have been pruned,
+	// in which case the list may be incomplete.
+	GetMailboxExpungedUIDsSince(ctx context.Context, mboxID imap.InternalMailboxID, since imap.ModSeq) ([]imap.UID, bool, error)
+
 	MailboxTranslateRemoteIDs(ctx context.Context, mboxIDs []imap.MailboxID) ([]imap.InternalMailboxID, error)
 
 	MailboxFilterContains(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []MessageIDPair) ([]imap.InternalMessageID, error)
@@ -92,7 +103,12 @@ type MailboxWriteOps interface {
 
 	AddMessagesToMailbox(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []MessageIDPair) ([]UIDWithFlags, error)
 
-	RemoveMessagesFromMailbox(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []imap.InternalMessageID) error
+	// RemoveMessagesFromMailbox removes the messages from the mailbox and records them as expunged. It returns the
+	// mod-sequence of the removal or 0 if none of the messages was part of the mailbox.
+	RemoveMessagesFromMailbox(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []imap.InternalMessageID) (imap.ModSeq, error)
+
+	// PruneMailboxExpunged keeps only the newest keepPerMailbox expunge records of each mailbox.
+	PruneMailboxExpunged(ctx context.Context, keepPerMailbox int) error
 
 	ClearRecentFlagInMailboxOnMessage(ctx context.Context, mboxID imap.InternalMailboxID, messageID imap.InternalMessageID) error
 
@@ -100,7 +116,14 @@ type MailboxWriteOps interface {
 
 	CreateMailboxIfNotExists(ctx context.Context, mbox imap.Mailbox, delimiter string, uidValidity imap.UID) error
 
-	SetMailboxMessagesDeletedFlag(ctx context.Context, mboxID imap.InternalMailboxID, messageIDs []imap.InternalMessageID, deleted bool) error
+	// SetMailboxMessagesDeletedFlag sets the \Deleted flag of the messages in the mailbox. It returns the mod-sequence
+	// assigned to the messages for which the flag actually changed, and the ids of those messages.
+	SetMailboxMessagesDeletedFlag(
+		ctx context.Context,
+		mboxID imap.InternalMailboxID,
+		messageIDs []imap.InternalMessageID,
+		deleted bool,
+	) (imap.ModSeq, []imap.InternalMessageID, error)
 
 	SetMailboxSubscribed(ctx context.Context, mboxID imap.InternalMailboxID, subscribed bool) error
 
@@ -120,6 +143,7 @@ type SnapshotMessageResult struct {
 	Recent     bool                   `json:"recent"`
 	Deleted    bool                   `json:"deleted"`
 	Flags      string                 `json:"flags"`
+	ModSeq     imap.ModSeq            `json:"modseq"`
 }
 
 func (msg *SnapshotMessageResult) GetFlagSet() imap.FlagSet {
@@ -150,6 +174,7 @@ type UIDWithFlags struct {
 	Recent     bool                   `json:"recent"`
 	Deleted    bool                   `json:"deleted"`
 	Flags      string                 `json:"flags"`
+	ModSeq     imap.ModSeq            `json:"modseq"`
 }
 
 func (u *UIDWithFlags) GetFlagSet() imap.FlagSet {

@@ -13,6 +13,7 @@ import (
 	"github.com/ProtonMail/gluon/imap"
 	"github.com/ProtonMail/gluon/internal/db_impl/sqlite3/utils"
 	v0 "github.com/ProtonMail/gluon/internal/db_impl/sqlite3/v0"
+	v1 "github.com/ProtonMail/gluon/internal/db_impl/sqlite3/v1"
 	"github.com/bradenaw/juniper/xslices"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -563,4 +564,159 @@ func prepareV0Database(t *testing.T, dir, user string, testData *testData, uidGe
 
 		return nil
 	}))
+}
+
+func TestMigration_V4ModSeq(t *testing.T) {
+	testDir := t.TempDir()
+	ctx := context.Background()
+
+	const (
+		messagesInFirstMailbox = 3
+		missingTableMailboxID  = 2
+	)
+
+	var messageIDs []imap.InternalMessageID
+
+	// Build a database at version 3 containing data.
+	{
+		client, _, err := NewClient(testDir, "foo", false, false)
+		require.NoError(t, err)
+
+		require.NoError(t, client.wrapTx(ctx, func(ctx context.Context, tx *sql.Tx, entry *logrus.Entry) error {
+			qw := utils.TXWrapper{TX: tx}
+
+			for i, m := range migrationList[:4] {
+				require.NoError(t, m.Run(ctx, qw, &imap.IncrementalUIDValidityGenerator{}), "migration %v", i)
+			}
+
+			require.NoError(t, updateDBVersion(ctx, qw, 3))
+
+			for id, name := range map[int]string{1: "first", 2: "missing", 3: "empty"} {
+				_, err := utils.ExecQuery(ctx, qw, fmt.Sprintf(
+					"INSERT INTO %v (`%v`, `%v`, `%v`, `%v`, `%v`) VALUES (?, ?, ?, 1, true)",
+					v1.MailboxesTableName,
+					v1.MailboxesFieldID,
+					v1.MailboxesFieldRemoteID,
+					v1.MailboxesFieldName,
+					v1.MailboxesFieldUIDValidity,
+					v1.MailboxesFieldSubscribed,
+				), id, fmt.Sprintf("remote-%v", name), name)
+				require.NoError(t, err)
+
+				_, err = utils.ExecQuery(ctx, qw, v1.CreateMailboxMessageTableQuery(imap.InternalMailboxID(id)))
+				require.NoError(t, err)
+			}
+
+			for i := 0; i < messagesInFirstMailbox; i++ {
+				id := imap.NewInternalMessageID()
+				messageIDs = append(messageIDs, id)
+
+				_, err := utils.ExecQuery(ctx, qw, fmt.Sprintf(
+					"INSERT INTO %v (`%v`, `%v`, `%v`, `%v`, `%v`, `%v`, `%v`) VALUES (?, ?, ?, 1, 'b', 's', 'e')",
+					v1.MessagesTableName,
+					v1.MessagesFieldID,
+					v1.MessagesFieldRemoteID,
+					v1.MessagesFieldDate,
+					v1.MessagesFieldSize,
+					v1.MessagesFieldBody,
+					v1.MessagesFieldBodyStructure,
+					v1.MessagesFieldEnvelope,
+				), id, fmt.Sprintf("message-%v", i), time.Now())
+				require.NoError(t, err)
+
+				_, err = utils.ExecQuery(ctx, qw, fmt.Sprintf(
+					"INSERT INTO %v (`%v`, `%v`) VALUES (?, ?)",
+					v1.MailboxMessageTableName(1),
+					v1.MailboxMessagesFieldMessageID,
+					v1.MailboxMessagesFieldMessageRemoteID,
+				), id, fmt.Sprintf("message-%v", i))
+				require.NoError(t, err)
+
+				_, err = utils.ExecQuery(ctx, qw, fmt.Sprintf(
+					"INSERT INTO %v (`%v`, `%v`) VALUES (?, 1)",
+					v1.MessageToMailboxTableName,
+					v1.MessageToMailboxFieldMessageID,
+					v1.MessageToMailboxFieldMailboxID,
+				), id)
+				require.NoError(t, err)
+			}
+
+			// A mailbox record whose message table is gone must not break the migration.
+			_, err := utils.ExecQuery(ctx, qw, fmt.Sprintf("DROP TABLE `%v`", v1.MailboxMessageTableName(missingTableMailboxID)))
+			require.NoError(t, err)
+
+			return nil
+		}))
+
+		require.NoError(t, client.Close())
+	}
+
+	validate := func() {
+		client, _, err := NewClient(testDir, "foo", false, false)
+		require.NoError(t, err)
+
+		defer func() { require.NoError(t, client.Close()) }()
+
+		require.NoError(t, client.Init(ctx, &imap.IncrementalUIDValidityGenerator{}))
+
+		require.NoError(t, client.Read(ctx, func(ctx context.Context, rd db.ReadOnly) error {
+			require.Equal(t, imap.ModSeq(1), counterValue(t, ctx, rd))
+
+			for _, id := range []imap.InternalMailboxID{1, 2, 3} {
+				requireHighestModSeq(t, ctx, rd, id, 1)
+
+				uids, complete, err := rd.GetMailboxExpungedUIDsSince(ctx, id, 0)
+				require.NoError(t, err)
+				require.Empty(t, uids)
+				require.True(t, complete)
+			}
+
+			// Existing rows have a mod-sequence of 1.
+			modSeqs, err := rd.GetMailboxMessagesModSeq(ctx, 1, messageIDs)
+			require.NoError(t, err)
+			require.Len(t, modSeqs, messagesInFirstMailbox)
+
+			for _, modSeq := range modSeqs {
+				require.Equal(t, imap.ModSeq(1), modSeq)
+			}
+
+			snapshot, err := rd.GetMailboxMessageForNewSnapshot(ctx, 1)
+			require.NoError(t, err)
+			require.Len(t, snapshot, messagesInFirstMailbox)
+
+			for _, m := range snapshot {
+				require.Equal(t, imap.ModSeq(1), m.ModSeq)
+			}
+
+			// The mailbox without any messages has the column as well.
+			snapshot, err = rd.GetMailboxMessageForNewSnapshot(ctx, 3)
+			require.NoError(t, err)
+			require.Empty(t, snapshot)
+
+			return nil
+		}))
+	}
+
+	// First run incurs the migration, the second one must not change anything.
+	validate()
+	validate()
+
+	// The mailbox tables created by the migration accept new values.
+	client, _, err := NewClient(testDir, "foo", false, false)
+	require.NoError(t, err)
+
+	defer func() { require.NoError(t, client.Close()) }()
+
+	require.NoError(t, client.Init(ctx, &imap.IncrementalUIDValidityGenerator{}))
+
+	writeTx(t, client, func(ctx context.Context, tx db.Transaction) {
+		modSeq, changed, err := tx.AddFlagToMessages(ctx, messageIDs[:1], `\Seen`)
+		require.NoError(t, err)
+		require.Equal(t, imap.ModSeq(2), modSeq)
+		require.Equal(t, messageIDs[:1], changed)
+
+		requireHighestModSeq(t, ctx, tx, 1, 2)
+		requireModSeqs(t, ctx, tx, 1, messageIDs[:1], 2)
+		requireModSeqs(t, ctx, tx, 1, messageIDs[1:], 1)
+	})
 }

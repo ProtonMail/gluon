@@ -612,7 +612,7 @@ func (user *user) setMessageFlags(ctx context.Context, tx db.Transaction, messag
 }
 
 func (user *user) addMessageFlags(ctx context.Context, tx db.Transaction, messageID imap.InternalMessageID, flag string) (state.Update, error) {
-	if err := tx.AddFlagToMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
+	if _, _, err := tx.AddFlagToMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
 		return nil, err
 	}
 
@@ -620,7 +620,7 @@ func (user *user) addMessageFlags(ctx context.Context, tx db.Transaction, messag
 }
 
 func (user *user) removeMessageFlags(ctx context.Context, tx db.Transaction, messageID imap.InternalMessageID, flag string) (state.Update, error) {
-	if err := tx.RemoveFlagFromMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
+	if _, _, err := tx.RemoveFlagFromMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
 		return nil, err
 	}
 

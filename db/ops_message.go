@@ -40,7 +40,7 @@ type MessageWriteOps interface {
 
 	CreateMessages(ctx context.Context, reqs ...*CreateMessageReq) error
 
-	CreateMessageAndAddToMailbox(ctx context.Context, mbox imap.InternalMailboxID, req *CreateMessageReq) (imap.UID, imap.FlagSet, error)
+	CreateMessageAndAddToMailbox(ctx context.Context, mbox imap.InternalMailboxID, req *CreateMessageReq) (imap.UID, imap.FlagSet, imap.ModSeq, error)
 
 	MarkMessageAsDeleted(ctx context.Context, id imap.InternalMessageID) error
 
@@ -52,11 +52,16 @@ type MessageWriteOps interface {
 
 	UpdateRemoteMessageID(ctx context.Context, internalID imap.InternalMessageID, remoteID imap.MessageID) error
 
-	AddFlagToMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) error
+	// AddFlagToMessages adds the flag to the messages. It returns the mod-sequence assigned to the messages whose flags
+	// actually changed, and the ids of those messages. The mod-sequence is 0 if nothing changed.
+	AddFlagToMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) (imap.ModSeq, []imap.InternalMessageID, error)
 
-	RemoveFlagFromMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) error
+	// RemoveFlagFromMessages removes the flag from the messages. See AddFlagToMessages for the return values.
+	RemoveFlagFromMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) (imap.ModSeq, []imap.InternalMessageID, error)
 
-	SetFlagsOnMessages(ctx context.Context, ids []imap.InternalMessageID, flags imap.FlagSet) error
+	// SetFlagsOnMessages replaces the flags of the messages. An empty flag set removes all flags. See AddFlagToMessages
+	// for the return values.
+	SetFlagsOnMessages(ctx context.Context, ids []imap.InternalMessageID, flags imap.FlagSet) (imap.ModSeq, []imap.InternalMessageID, error)
 }
 
 type CreateMessageReq struct {
