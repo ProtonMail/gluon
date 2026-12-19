@@ -61,3 +61,7 @@ func (u UID) Add(v uint32) UID {
 }
 
 type SeqID uint32
+
+// ModSeq is a mod-sequence value as defined in RFC 7162. Valid values are in the range 1 to 2^63-1; 0 is used to
+// signal the absence of a mod-sequence.
+type ModSeq uint64
