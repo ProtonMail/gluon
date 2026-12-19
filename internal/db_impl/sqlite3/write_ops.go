@@ -452,7 +452,7 @@ func (w writeOps) SetMailboxMessagesDeletedFlag(
 	mboxID imap.InternalMailboxID,
 	messageIDs []imap.InternalMessageID,
 	deleted bool,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	var changed []imap.InternalMessageID
 
 	// Only the messages whose flag differs are modified.
@@ -508,7 +508,7 @@ func (w writeOps) SetMailboxMessagesDeletedFlag(
 		return 0, nil, err
 	}
 
-	return modSeq, changed, nil
+	return modSeq, db.MailboxMessageIDs{mboxID: changed}, nil
 }
 
 func (w writeOps) SetMailboxSubscribed(ctx context.Context, mboxID imap.InternalMailboxID, subscribed bool) error {
@@ -764,7 +764,7 @@ func (w writeOps) AddFlagToMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flag string,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	var changed []imap.InternalMessageID
 
 	for _, chunk := range xslices.Chunk(ids, db.ChunkLimit/2) {
@@ -783,7 +783,7 @@ func (w writeOps) RemoveFlagFromMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flag string,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	var changed []imap.InternalMessageID
 
 	for _, chunk := range xslices.Chunk(ids, db.ChunkLimit) {
@@ -811,7 +811,7 @@ func (w writeOps) SetFlagsOnMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flags imap.FlagSet,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	// GODT-2522: can silently ignore duplicates with INSERT OR IGNORE INTO ... if constraint exists.
 	flagSlice := flags.ToSliceUnsorted()
 

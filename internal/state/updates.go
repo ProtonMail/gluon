@@ -21,6 +21,38 @@ type Update interface {
 	String() string
 }
 
+// flagModSeqs collects the mod-sequences the database assigned while applying a flag change, per mailbox and message.
+// Global flags are shared by all mailboxes that contain the message while the \Deleted flag only belongs to a single
+// mailbox. A message that the database did not bump in a mailbox has no entry there, for instance because it was
+// already removed from it. When there are several changes for one message, the highest mod-sequence wins.
+type flagModSeqs struct {
+	modSeqs map[imap.InternalMailboxID]map[imap.InternalMessageID]imap.ModSeq
+}
+
+func newFlagModSeqs() *flagModSeqs {
+	return &flagModSeqs{modSeqs: make(map[imap.InternalMailboxID]map[imap.InternalMessageID]imap.ModSeq)}
+}
+
+// add records the mod-sequence the database assigned to the given messages in their mailboxes.
+func (m *flagModSeqs) add(modSeq imap.ModSeq, changed db.MailboxMessageIDs) {
+	for mboxID, messageIDs := range changed {
+		perMailbox, ok := m.modSeqs[mboxID]
+		if !ok {
+			perMailbox = make(map[imap.InternalMessageID]imap.ModSeq, len(messageIDs))
+			m.modSeqs[mboxID] = perMailbox
+		}
+
+		for _, id := range messageIDs {
+			perMailbox[id] = max(perMailbox[id], modSeq)
+		}
+	}
+}
+
+// get returns the mod-sequence the database assigned to the message in the given mailbox, 0 if it did not change there.
+func (m *flagModSeqs) get(mboxID imap.InternalMailboxID, messageID imap.InternalMessageID) imap.ModSeq {
+	return m.modSeqs[mboxID][messageID]
+}
+
 type messageFlagsComboStateUpdate struct {
 	AllStateFilter
 	updates []Update
@@ -54,14 +86,16 @@ type messageFlagsAddedStateUpdate struct {
 	flags      imap.FlagSet
 	mboxID     db.MailboxIDPair
 	stateID    StateID
+	modSeqs    *flagModSeqs
 }
 
-func newMessageFlagsAddedStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID) Update {
+func newMessageFlagsAddedStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID, modSeqs *flagModSeqs) Update {
 	return &messageFlagsAddedStateUpdate{
 		flags:      flags,
 		mboxID:     mboxID,
 		messageIDs: messageIDs,
 		stateID:    stateID,
+		modSeqs:    modSeqs,
 	}
 }
 
@@ -76,6 +110,7 @@ func (u *messageFlagsAddedStateUpdate) Apply(ctx context.Context, tx db.Transact
 			s.StateID == u.stateID && contexts.IsSilent(ctx),
 			s.snap.mboxID != u.mboxID,
 			FetchFlagOpAdd,
+			u.modSeqs.get(s.snap.mboxID.InternalID, messageID),
 		)); err != nil {
 			return err
 		}
@@ -168,13 +203,17 @@ func (state *State) applyMessageFlagsAdded(ctx context.Context,
 	}
 
 	flagStateUpdate := newMessageFlagsComboStateUpdate()
+	modSeqs := newFlagModSeqs()
 
 	if addFlags.ContainsUnchecked(imap.FlagDeletedLowerCase) {
-		if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, true); err != nil {
+		modSeq, changed, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, true)
+		if err != nil {
 			return nil, err
 		}
 
-		flagStateUpdate.addUpdate(newMessageFlagsAddedStateUpdate(imap.NewFlagSet(imap.FlagDeleted), state.snap.mboxID, messageIDs, state.StateID))
+		modSeqs.add(modSeq, changed)
+
+		flagStateUpdate.addUpdate(newMessageFlagsAddedStateUpdate(imap.NewFlagSet(imap.FlagDeleted), state.snap.mboxID, messageIDs, state.StateID, modSeqs))
 	}
 
 	remainingFlags := addFlags.Remove(imap.FlagDeleted)
@@ -189,11 +228,14 @@ func (state *State) applyMessageFlagsAdded(ctx context.Context,
 			}
 		}
 
-		if _, _, err := tx.AddFlagToMessages(ctx, messagesToFlag, flag); err != nil {
+		modSeq, changed, err := tx.AddFlagToMessages(ctx, messagesToFlag, flag)
+		if err != nil {
 			return nil, err
 		}
 
-		flagStateUpdate.addUpdate(newMessageFlagsAddedStateUpdate(remainingFlags, state.snap.mboxID, messagesToFlag, state.StateID))
+		modSeqs.add(modSeq, changed)
+
+		flagStateUpdate.addUpdate(newMessageFlagsAddedStateUpdate(remainingFlags, state.snap.mboxID, messagesToFlag, state.StateID, modSeqs))
 	}
 
 	return append(allUpdates, flagStateUpdate), nil
@@ -205,14 +247,16 @@ type messageFlagsRemovedStateUpdate struct {
 	flags      imap.FlagSet
 	mboxID     db.MailboxIDPair
 	stateID    StateID
+	modSeqs    *flagModSeqs
 }
 
-func NewMessageFlagsRemovedStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID) Update {
+func NewMessageFlagsRemovedStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID, modSeqs *flagModSeqs) Update {
 	return &messageFlagsRemovedStateUpdate{
 		flags:      flags,
 		mboxID:     mboxID,
 		messageIDs: messageIDs,
 		stateID:    stateID,
+		modSeqs:    modSeqs,
 	}
 }
 
@@ -227,6 +271,7 @@ func (u *messageFlagsRemovedStateUpdate) Apply(ctx context.Context, tx db.Transa
 			s.StateID == u.stateID && contexts.IsSilent(ctx),
 			s.snap.mboxID != u.mboxID,
 			FetchFlagOpRem,
+			u.modSeqs.get(s.snap.mboxID.InternalID, messageID),
 		)); err != nil {
 			return err
 		}
@@ -316,13 +361,17 @@ func (state *State) applyMessageFlagsRemoved(ctx context.Context,
 	}
 
 	flagStateUpdate := newMessageFlagsComboStateUpdate()
+	modSeqs := newFlagModSeqs()
 
 	if remFlags.ContainsUnchecked(imap.FlagDeletedLowerCase) {
-		if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, false); err != nil {
+		modSeq, changed, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, false)
+		if err != nil {
 			return nil, err
 		}
 
-		flagStateUpdate.addUpdate(NewMessageFlagsRemovedStateUpdate(imap.NewFlagSet(imap.FlagDeleted), state.snap.mboxID, messageIDs, state.StateID))
+		modSeqs.add(modSeq, changed)
+
+		flagStateUpdate.addUpdate(NewMessageFlagsRemovedStateUpdate(imap.NewFlagSet(imap.FlagDeleted), state.snap.mboxID, messageIDs, state.StateID, modSeqs))
 	}
 
 	remainingFlags := remFlags.Remove(imap.FlagDeleted)
@@ -337,11 +386,14 @@ func (state *State) applyMessageFlagsRemoved(ctx context.Context,
 			}
 		}
 
-		if _, _, err := tx.RemoveFlagFromMessages(ctx, messagesToFlag, flag); err != nil {
+		modSeq, changed, err := tx.RemoveFlagFromMessages(ctx, messagesToFlag, flag)
+		if err != nil {
 			return nil, err
 		}
 
-		flagStateUpdate.addUpdate(NewMessageFlagsRemovedStateUpdate(remainingFlags, state.snap.mboxID, messagesToFlag, state.StateID))
+		modSeqs.add(modSeq, changed)
+
+		flagStateUpdate.addUpdate(NewMessageFlagsRemovedStateUpdate(remainingFlags, state.snap.mboxID, messagesToFlag, state.StateID, modSeqs))
 	}
 
 	return append(allUpdates, flagStateUpdate), nil
@@ -353,14 +405,16 @@ type messageFlagsSetStateUpdate struct {
 	flags      imap.FlagSet
 	mboxID     db.MailboxIDPair
 	stateID    StateID
+	modSeqs    *flagModSeqs
 }
 
-func NewMessageFlagsSetStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID) Update {
+func NewMessageFlagsSetStateUpdate(flags imap.FlagSet, mboxID db.MailboxIDPair, messageIDs []imap.InternalMessageID, stateID StateID, modSeqs *flagModSeqs) Update {
 	return &messageFlagsSetStateUpdate{
 		flags:      flags,
 		mboxID:     mboxID,
 		messageIDs: messageIDs,
 		stateID:    stateID,
+		modSeqs:    modSeqs,
 	}
 }
 
@@ -375,6 +429,7 @@ func (u *messageFlagsSetStateUpdate) Apply(ctx context.Context, tx db.Transactio
 			state.StateID == u.stateID && contexts.IsSilent(ctx),
 			state.snap.mboxID != u.mboxID,
 			FetchFlagOpSet,
+			u.modSeqs.get(state.snap.mboxID.InternalID, messageID),
 		)); err != nil {
 			return err
 		}
@@ -465,15 +520,23 @@ func (state *State) applyMessageFlagsSet(ctx context.Context,
 		setFlags.AddToSelf(imap.ForwardFlagList...)
 	}
 
-	if _, _, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, setFlags.Contains(imap.FlagDeleted)); err != nil {
+	modSeqs := newFlagModSeqs()
+
+	localModSeq, localChanged, err := tx.SetMailboxMessagesDeletedFlag(ctx, state.snap.mboxID.InternalID, messageIDs, setFlags.Contains(imap.FlagDeleted))
+	if err != nil {
 		return nil, err
 	}
 
-	if _, _, err := tx.SetFlagsOnMessages(ctx, messageIDs, setFlags.Remove(imap.FlagDeleted)); err != nil {
+	modSeqs.add(localModSeq, localChanged)
+
+	globalModSeq, globalChanged, err := tx.SetFlagsOnMessages(ctx, messageIDs, setFlags.Remove(imap.FlagDeleted))
+	if err != nil {
 		return nil, err
 	}
 
-	return append(allUpdates, NewMessageFlagsSetStateUpdate(setFlags, state.snap.mboxID, messageIDs, state.StateID)), nil
+	modSeqs.add(globalModSeq, globalChanged)
+
+	return append(allUpdates, NewMessageFlagsSetStateUpdate(setFlags, state.snap.mboxID, messageIDs, state.StateID, modSeqs)), nil
 }
 
 type mailboxRemoteIDUpdateStateUpdate struct {

@@ -64,10 +64,11 @@ type exists struct {
 	messageID  db.MessageIDPair
 	messageUID imap.UID
 	flags      imap.FlagSet
+	modSeq     imap.ModSeq
 }
 
-func newExists(messageID db.MessageIDPair, messageUID imap.UID, flags imap.FlagSet) *exists {
-	return &exists{messageID: messageID, messageUID: messageUID, flags: flags}
+func newExists(messageID db.MessageIDPair, messageUID imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) *exists {
+	return &exists{messageID: messageID, messageUID: messageUID, flags: flags, modSeq: modSeq}
 }
 
 func (u *exists) String() string {
@@ -105,13 +106,13 @@ func (u *targetedExists) handle(ctx context.Context, snap *snapshot, stateID Sta
 	}
 
 	if u.originStateSet && u.originStateID == stateID {
-		if err := snap.appendMessage(u.resp.messageID, u.resp.messageUID, flags); err != nil {
+		if err := snap.appendMessage(u.resp.messageID, u.resp.messageUID, flags, u.resp.modSeq); err != nil {
 			// No events reported so far.
 			reporter.ExceptionWithContext(ctx, "Failed to append message to snap via targetedExists", reporter.Context{"error": err})
 			return nil, nil, err
 		}
 	} else {
-		if err := snap.appendMessageFromOtherState(u.resp.messageID, u.resp.messageUID, flags); err != nil {
+		if err := snap.appendMessageFromOtherState(u.resp.messageID, u.resp.messageUID, flags, u.resp.modSeq); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -244,11 +245,15 @@ func (e *ExistsStateUpdate) String() string {
 
 type expunge struct {
 	messageID imap.InternalMessageID
+
+	// modSeq is the mod-sequence assigned to the removal of the message from the mailbox.
+	modSeq imap.ModSeq
 }
 
-func NewExpunge(messageID imap.InternalMessageID) *expunge {
+func NewExpunge(messageID imap.InternalMessageID, modSeq imap.ModSeq) *expunge {
 	return &expunge{
 		messageID: messageID,
+		modSeq:    modSeq,
 	}
 }
 
@@ -265,6 +270,8 @@ func (u *expunge) handle(ctx context.Context, snap *snapshot, _ StateID) ([]resp
 	if err := snap.expungeMessage(u.messageID); err != nil {
 		return nil, nil, err
 	}
+
+	snap.raiseHighestModSeq(u.modSeq)
 
 	// When handling a CLOSE command, EXPUNGE responses are not sent.
 	if contexts.IsClose(ctx) {
@@ -298,9 +305,19 @@ type fetch struct {
 	asUID                    bool
 	asSilent                 bool
 	cameFromDifferentMailbox bool
+
+	// modSeq is the mod-sequence that applies to the message in the snapshot the responder is handled in, 0 if the
+	// change did not touch the message in that snapshot.
+	modSeq imap.ModSeq
 }
 
-func NewFetch(messageID imap.InternalMessageID, flags imap.FlagSet, asUID, asSilent, cameFromDifferentMailbox bool, fetchFlagOp int) *fetch {
+func NewFetch(
+	messageID imap.InternalMessageID,
+	flags imap.FlagSet,
+	asUID, asSilent, cameFromDifferentMailbox bool,
+	fetchFlagOp int,
+	modSeq imap.ModSeq,
+) *fetch {
 	return &fetch{
 		messageID:                messageID,
 		flags:                    flags,
@@ -308,6 +325,7 @@ func NewFetch(messageID imap.InternalMessageID, flags imap.FlagSet, asUID, asSil
 		asSilent:                 asSilent,
 		fetchFlagOp:              fetchFlagOp,
 		cameFromDifferentMailbox: cameFromDifferentMailbox,
+		modSeq:                   modSeq,
 	}
 }
 
@@ -348,26 +366,49 @@ func (u *fetch) handle(_ context.Context, snap *snapshot, _ StateID) ([]response
 		return nil, nil, err
 	}
 
-	// If the flags are unchanged, we don't send a FETCH response.
-	if curFlags.Equals(newFlags) {
+	modSeqChanged, err := snap.raiseMessageModSeq(u.messageID, u.modSeq)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Only sessions that enabled CONDSTORE are told about changes of the mod-sequence alone (RFC 7162 section 3.2).
+	condStore := snap.state.CondStoreEnabled()
+
+	// If neither the flags nor (with CONDSTORE) the mod-sequence changed, we don't send a FETCH response.
+	if curFlags.Equals(newFlags) && (!condStore || !modSeqChanged) {
 		return nil, nil, nil
 	}
 
-	// When handling a SILENT STORE command, the FETCH response is not sent.
-	if u.asSilent {
+	// When handling a SILENT STORE command, the FETCH response is not sent. With CONDSTORE it has to be sent without
+	// the FLAGS item so that the client learns about the new mod-sequence (RFC 7162 section 3.1.3).
+	if u.asSilent && !condStore {
 		return nil, nil, nil
 	}
 
-	items := []response.Item{response.ItemFlags(newFlags)}
+	var items []response.Item
 
-	// When handling any UID command, we should always include the message's UID.
-	if u.asUID {
+	if !u.asSilent {
+		items = append(items, response.ItemFlags(newFlags))
+	}
+
+	// When handling any UID command, we should always include the message's UID. Once CONDSTORE is enabled, clients
+	// expect it in every FETCH response.
+	if u.asUID || condStore {
 		uid, err := snap.getMessageUID(u.messageID)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		items = append(items, response.ItemUID(uid))
+	}
+
+	if condStore {
+		modSeq, err := snap.getMessageModSeq(u.messageID)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		items = append(items, response.ItemModSeq(modSeq))
 	}
 
 	seq, err := snap.getMessageSeq(u.messageID)

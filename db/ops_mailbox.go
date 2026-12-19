@@ -117,13 +117,13 @@ type MailboxWriteOps interface {
 	CreateMailboxIfNotExists(ctx context.Context, mbox imap.Mailbox, delimiter string, uidValidity imap.UID) error
 
 	// SetMailboxMessagesDeletedFlag sets the \Deleted flag of the messages in the mailbox. It returns the mod-sequence
-	// assigned to the messages for which the flag actually changed, and the ids of those messages.
+	// assigned to the messages for which the flag actually changed, and those messages per mailbox (only the given one).
 	SetMailboxMessagesDeletedFlag(
 		ctx context.Context,
 		mboxID imap.InternalMailboxID,
 		messageIDs []imap.InternalMessageID,
 		deleted bool,
-	) (imap.ModSeq, []imap.InternalMessageID, error)
+	) (imap.ModSeq, MailboxMessageIDs, error)
 
 	SetMailboxSubscribed(ctx context.Context, mboxID imap.InternalMailboxID, subscribed bool) error
 

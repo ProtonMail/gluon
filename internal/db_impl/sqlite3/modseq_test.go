@@ -386,12 +386,23 @@ func TestModSeq_FlagOperationsBumpAllMailboxesOfChangedMessages(t *testing.T) {
 			before[mboxID] = snapshot(mboxID)
 		}
 
-		verify := func(modSeq imap.ModSeq, changedIDs, expectedChanged []imap.InternalMessageID) {
+		verify := func(modSeq imap.ModSeq, changedIDs db.MailboxMessageIDs, expectedChanged []imap.InternalMessageID) {
 			require.Greater(t, modSeq, before[mboxes[0]].highest)
-			require.ElementsMatch(t, expectedChanged, changedIDs)
+			require.NotContains(t, changedIDs, other)
 
 			for _, mboxID := range mboxes {
 				after := snapshot(mboxID)
+
+				// Exactly the changed messages the mailbox contains are reported for it.
+				var expectedInMailbox []imap.InternalMessageID
+
+				for _, id := range expectedChanged {
+					if _, ok := after.modSeqs[id]; ok {
+						expectedInMailbox = append(expectedInMailbox, id)
+					}
+				}
+
+				require.ElementsMatch(t, expectedInMailbox, changedIDs[mboxID], "mailbox %v", mboxID)
 
 				for _, id := range ids {
 					_, inMailbox := after.modSeqs[id]
@@ -505,7 +516,7 @@ func TestModSeq_UnchangedFlagsDoNotBump(t *testing.T) {
 		highest, err := tx.GetMailboxHighestModSeq(ctx, mboxID)
 		require.NoError(t, err)
 
-		check := func(modSeq imap.ModSeq, changed []imap.InternalMessageID, err error) {
+		check := func(modSeq imap.ModSeq, changed db.MailboxMessageIDs, err error) {
 			require.NoError(t, err)
 			require.Zero(t, modSeq)
 			require.Empty(t, changed)
@@ -531,6 +542,51 @@ func TestModSeq_UnchangedFlagsDoNotBump(t *testing.T) {
 
 		modSeq, changed, err = tx.SetFlagsOnMessages(ctx, nil, imap.NewFlagSet())
 		check(modSeq, changed, err)
+	})
+}
+
+func TestModSeq_FlagChangeOnlyReportsMailboxesContainingMessage(t *testing.T) {
+	client := newModSeqTestClient(t, t.TempDir())
+
+	defer func() { require.NoError(t, client.Close()) }()
+
+	writeTx(t, client, func(ctx context.Context, tx db.Transaction) {
+		mbox1 := createTestMailbox(t, ctx, tx, "mbox1")
+		mbox2 := createTestMailbox(t, ctx, tx, "mbox2")
+
+		pairs := createTestMessages(t, ctx, tx, 2)
+		ids := internalIDs(pairs)
+
+		for _, mboxID := range []imap.InternalMailboxID{mbox1, mbox2} {
+			_, err := tx.AddMessagesToMailbox(ctx, mboxID, pairs)
+			require.NoError(t, err)
+		}
+
+		// The first message is removed from the second mailbox but stays in the first one.
+		_, err := tx.RemoveMessagesFromMailbox(ctx, mbox2, ids[:1])
+		require.NoError(t, err)
+
+		highest2, err := tx.GetMailboxHighestModSeq(ctx, mbox2)
+		require.NoError(t, err)
+
+		modSeq, changed, err := tx.AddFlagToMessages(ctx, ids, `\Seen`)
+		require.NoError(t, err)
+		require.Greater(t, modSeq, highest2)
+		require.Len(t, changed, 2)
+		require.ElementsMatch(t, ids, changed[mbox1])
+		require.Equal(t, ids[1:], changed[mbox2])
+
+		requireHighestModSeq(t, ctx, tx, mbox1, modSeq)
+		requireHighestModSeq(t, ctx, tx, mbox2, modSeq)
+
+		// A change that only concerns the first message does not touch the second mailbox anymore.
+		modSeq2, changed, err := tx.RemoveFlagFromMessages(ctx, ids[:1], `\Seen`)
+		require.NoError(t, err)
+		require.Greater(t, modSeq2, modSeq)
+		require.Equal(t, db.MailboxMessageIDs{mbox1: ids[:1]}, changed)
+
+		requireHighestModSeq(t, ctx, tx, mbox1, modSeq2)
+		requireHighestModSeq(t, ctx, tx, mbox2, modSeq)
 	})
 }
 
@@ -560,7 +616,8 @@ func TestModSeq_DeletedFlagOnlyBumpsOwnMailbox(t *testing.T) {
 		modSeq, changed, err := tx.SetMailboxMessagesDeletedFlag(ctx, mbox1, ids[:2], true)
 		require.NoError(t, err)
 		require.Greater(t, modSeq, highest2)
-		require.ElementsMatch(t, ids[:2], changed)
+		require.Len(t, changed, 1)
+		require.ElementsMatch(t, ids[:2], changed[mbox1])
 
 		requireHighestModSeq(t, ctx, tx, mbox1, modSeq)
 		requireHighestModSeq(t, ctx, tx, mbox2, highest2)
@@ -572,7 +629,7 @@ func TestModSeq_DeletedFlagOnlyBumpsOwnMailbox(t *testing.T) {
 		modSeq2, changed, err := tx.SetMailboxMessagesDeletedFlag(ctx, mbox1, ids[1:], true)
 		require.NoError(t, err)
 		require.Greater(t, modSeq2, modSeq)
-		require.Equal(t, []imap.InternalMessageID{ids[2]}, changed)
+		require.Equal(t, db.MailboxMessageIDs{mbox1: {ids[2]}}, changed)
 
 		requireModSeqs(t, ctx, tx, mbox1, ids[:2], modSeq)
 		requireModSeqs(t, ctx, tx, mbox1, ids[2:], modSeq2)
@@ -582,7 +639,7 @@ func TestModSeq_DeletedFlagOnlyBumpsOwnMailbox(t *testing.T) {
 		modSeq3, changed, err := tx.SetMailboxMessagesDeletedFlag(ctx, mbox1, ids[:1], false)
 		require.NoError(t, err)
 		require.Greater(t, modSeq3, modSeq2)
-		require.Equal(t, ids[:1], changed)
+		require.Equal(t, db.MailboxMessageIDs{mbox1: ids[:1]}, changed)
 		requireModSeqs(t, ctx, tx, mbox1, ids[:1], modSeq3)
 
 		// The recent flag never changes the mod-sequence.

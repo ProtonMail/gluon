@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/ProtonMail/gluon/db"
 	"github.com/ProtonMail/gluon/imap"
@@ -26,19 +27,29 @@ func (w writeOps) allocateModSeq(ctx context.Context) (imap.ModSeq, error) {
 	return utils.MapQueryRow[imap.ModSeq](ctx, w.qw, query, v4.ModSeqCounterID)
 }
 
-// raiseHighestModSeq raises the highest mod-sequence of each of the given mailboxes to at least the given value.
+// raiseHighestModSeq raises the highest mod-sequence of each of the given mailboxes to at least the given value. All the
+// mailboxes of a chunk are raised with a single statement.
 func (w writeOps) raiseHighestModSeq(ctx context.Context, modSeq imap.ModSeq, mboxIDs ...imap.InternalMailboxID) error {
-	query := fmt.Sprintf(
-		"INSERT INTO %[1]v (`%[2]v`, `%[3]v`, `%[4]v`) VALUES (?, ?, 0) "+
-			"ON CONFLICT (`%[2]v`) DO UPDATE SET `%[3]v` = MAX(`%[3]v`, excluded.`%[3]v`)",
-		v4.MailboxModSeqTableName,
-		v4.MailboxModSeqFieldMailboxID,
-		v4.MailboxModSeqFieldHighestModSeq,
-		v4.MailboxModSeqFieldExpungeFloorModSeq,
-	)
+	for _, chunk := range xslices.Chunk(mboxIDs, db.ChunkLimit/2) {
+		values := strings.TrimSuffix(strings.Repeat("(?, ?, 0), ", len(chunk)), ", ")
 
-	for _, mboxID := range mboxIDs {
-		if _, err := utils.ExecQuery(ctx, w.qw, query, mboxID, modSeq); err != nil {
+		query := fmt.Sprintf(
+			"INSERT INTO %[1]v (`%[2]v`, `%[3]v`, `%[4]v`) VALUES %[5]v "+
+				"ON CONFLICT (`%[2]v`) DO UPDATE SET `%[3]v` = MAX(`%[3]v`, excluded.`%[3]v`)",
+			v4.MailboxModSeqTableName,
+			v4.MailboxModSeqFieldMailboxID,
+			v4.MailboxModSeqFieldHighestModSeq,
+			v4.MailboxModSeqFieldExpungeFloorModSeq,
+			values,
+		)
+
+		args := make([]any, 0, 2*len(chunk))
+
+		for _, mboxID := range chunk {
+			args = append(args, mboxID, modSeq)
+		}
+
+		if _, err := utils.ExecQuery(ctx, w.qw, query, args...); err != nil {
 			return err
 		}
 	}
@@ -47,8 +58,9 @@ func (w writeOps) raiseHighestModSeq(ctx context.Context, modSeq imap.ModSeq, mb
 }
 
 // bumpMessages assigns a new mod-sequence to the given messages in all the mailboxes that contain them and raises the
-// highest mod-sequence of those mailboxes. It does nothing and returns 0 if no message is given.
-func (w writeOps) bumpMessages(ctx context.Context, messageIDs []imap.InternalMessageID) (imap.ModSeq, []imap.InternalMessageID, error) {
+// highest mod-sequence of those mailboxes. It returns the mod-sequence and the bumped messages per mailbox. It does
+// nothing and returns 0 if no message is given.
+func (w writeOps) bumpMessages(ctx context.Context, messageIDs []imap.InternalMessageID) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	messageIDs = uniqueMessageIDs(messageIDs)
 
 	if len(messageIDs) == 0 {
@@ -65,7 +77,7 @@ func (w writeOps) bumpMessages(ctx context.Context, messageIDs []imap.InternalMe
 		messageID imap.InternalMessageID
 	}
 
-	byMailbox := make(map[imap.InternalMailboxID][]imap.InternalMessageID)
+	byMailbox := make(db.MailboxMessageIDs)
 
 	for _, chunk := range xslices.Chunk(messageIDs, db.ChunkLimit) {
 		query := fmt.Sprintf(
@@ -93,7 +105,11 @@ func (w writeOps) bumpMessages(ctx context.Context, messageIDs []imap.InternalMe
 		}
 	}
 
+	mboxIDs := make([]imap.InternalMailboxID, 0, len(byMailbox))
+
 	for mboxID, ids := range byMailbox {
+		mboxIDs = append(mboxIDs, mboxID)
+
 		for _, chunk := range xslices.Chunk(ids, db.ChunkLimit) {
 			query := fmt.Sprintf(
 				"UPDATE %v SET `%v` = ? WHERE `%v` IN (%v)",
@@ -108,12 +124,13 @@ func (w writeOps) bumpMessages(ctx context.Context, messageIDs []imap.InternalMe
 			}
 		}
 
-		if err := w.raiseHighestModSeq(ctx, modSeq, mboxID); err != nil {
-			return 0, nil, err
-		}
 	}
 
-	return modSeq, messageIDs, nil
+	if err := w.raiseHighestModSeq(ctx, modSeq, mboxIDs...); err != nil {
+		return 0, nil, err
+	}
+
+	return modSeq, byMailbox, nil
 }
 
 func (w writeOps) PruneMailboxExpunged(ctx context.Context, keepPerMailbox int) error {

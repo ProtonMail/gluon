@@ -30,6 +30,9 @@ type Mailbox struct {
 	selected bool
 	readOnly bool
 	log      *logrus.Entry
+
+	// closedPrevious is set if selecting this mailbox closed another selected mailbox.
+	closedPrevious bool
 }
 
 type AppendOnlyMailbox interface {
@@ -56,6 +59,29 @@ func newMailbox(mbox *db.Mailbox, state *State, snap *snapshot) *Mailbox {
 			WithField("pkg", "gluon/state/mailbox").
 			WithField("mboxID", id.String()),
 	}
+}
+
+func (m *Mailbox) withClosedPrevious(closedPrevious bool) *Mailbox {
+	m.closedPrevious = closedPrevious
+
+	return m
+}
+
+// ClosedPrevious reports whether selecting this mailbox implicitly closed a previously selected mailbox.
+func (m *Mailbox) ClosedPrevious() bool {
+	return m.closedPrevious
+}
+
+// HighestModSeq returns the highest mod-sequence of the mailbox. For the selected mailbox this is the value the client
+// has been told about, for any other mailbox it is read from the database.
+func (m *Mailbox) HighestModSeq(ctx context.Context) (imap.ModSeq, error) {
+	if m.snap != nil && m.snap == m.state.snap {
+		return m.snap.highestModSeq, nil
+	}
+
+	return stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (imap.ModSeq, error) {
+		return client.GetMailboxHighestModSeq(ctx, m.id.InternalID)
+	})
 }
 
 func (m *Mailbox) Name() string {

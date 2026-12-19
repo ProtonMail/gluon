@@ -49,6 +49,9 @@ type State struct {
 	// invalid indicates whether this state became invalid and a clients needs to disconnect.
 	invalid bool
 
+	// condStore indicates whether the client enabled CONDSTORE (RFC 7162) in this session.
+	condStore atomic.Bool
+
 	imapLimits limits.IMAP
 
 	panicHandler async.PanicHandler
@@ -181,7 +184,9 @@ func (state *State) Select(ctx context.Context, name string, fn func(*Mailbox) e
 		return err
 	}
 
-	if state.snap != nil {
+	closedPrevious := state.snap != nil
+
+	if closedPrevious {
 		if err := state.close(); err != nil {
 			return err
 		}
@@ -203,7 +208,7 @@ func (state *State) Select(ctx context.Context, name string, fn func(*Mailbox) e
 	state.snap = snap
 	state.ro = false
 
-	return fn(newMailbox(mbox, state, state.snap))
+	return fn(newMailbox(mbox, state, state.snap).withClosedPrevious(closedPrevious))
 }
 
 func (state *State) Examine(ctx context.Context, name string, fn func(*Mailbox) error) error {
@@ -218,7 +223,9 @@ func (state *State) Examine(ctx context.Context, name string, fn func(*Mailbox) 
 		return err
 	}
 
-	if state.snap != nil {
+	closedPrevious := state.snap != nil
+
+	if closedPrevious {
 		if err := state.close(); err != nil {
 			return err
 		}
@@ -234,7 +241,7 @@ func (state *State) Examine(ctx context.Context, name string, fn func(*Mailbox) 
 	state.snap = snap
 	state.ro = true
 
-	return fn(newMailbox(mbox, state, state.snap))
+	return fn(newMailbox(mbox, state, state.snap).withClosedPrevious(closedPrevious))
 }
 
 func (state *State) Create(ctx context.Context, name string) error {
@@ -570,6 +577,26 @@ func (state *State) IsSelected() bool {
 	return state.snap != nil
 }
 
+// EnableCondStore enables CONDSTORE (RFC 7162) for this state. It returns true if it was not enabled before.
+func (state *State) EnableCondStore() bool {
+	return state.condStore.CompareAndSwap(false, true)
+}
+
+// CondStoreEnabled reports whether CONDSTORE was enabled for this state.
+func (state *State) CondStoreEnabled() bool {
+	return state.condStore.Load()
+}
+
+// SelectedHighestModSeq returns the highest mod-sequence of the selected mailbox that the client has been told about.
+// The second return value is false if no mailbox is selected.
+func (state *State) SelectedHighestModSeq() (imap.ModSeq, bool) {
+	if state.snap == nil {
+		return 0, false
+	}
+
+	return state.snap.highestModSeq, true
+}
+
 func (state *State) SetConnMetadataKeyValue(key string, value any) {
 	state.user.GetRemote().SetConnMetadataValue(key, value)
 }
@@ -821,6 +848,10 @@ func (state *State) queueResponder(responder ...Responder) error {
 // This is important: suppose someone first expunges a message (generating an EXPUNGE)
 // then puts it back (generating an EXISTS). If we didn't stop at the first expunge,
 // we would send the EXISTS to the client, followed by an expunge afterwards (wrong).
+//
+// If the client enabled CONDSTORE, all responders after the first held back expunge are held back as well. Otherwise
+// the client could be told about a mod-sequence that is higher than the one of the delayed expunge, and would never
+// learn about the expunge when it resynchronizes from that mod-sequence (RFC 7162 section 3.2).
 func (state *State) popResponders(permitExpunge bool) []Responder {
 	if len(state.res) == 0 {
 		return nil
@@ -830,12 +861,19 @@ func (state *State) popResponders(permitExpunge bool) []Responder {
 
 	skipIDs := make(xmaps.Set[imap.InternalMessageID])
 
+	holdBack := false
+	condStore := state.CondStoreEnabled()
+
 	for _, res := range state.res {
 		if permitExpunge {
 			pop = append(pop, res)
+		} else if holdBack {
+			rem = append(rem, res)
 		} else if _, ok := res.(*expunge); ok {
 			rem = append(rem, res)
 			skipIDs.Add(res.getMessageID())
+
+			holdBack = condStore
 		} else if _, ok := res.(*targetedExists); ok {
 			if skipIDs.Contains(res.getMessageID()) {
 				rem = append(rem, res)

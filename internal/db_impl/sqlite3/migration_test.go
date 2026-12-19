@@ -688,6 +688,11 @@ func TestMigration_V4ModSeq(t *testing.T) {
 				require.Equal(t, imap.ModSeq(1), m.ModSeq)
 			}
 
+			// The mailbox whose message table was missing got an empty one, so that it can be written to later.
+			snapshot, err = rd.GetMailboxMessageForNewSnapshot(ctx, missingTableMailboxID)
+			require.NoError(t, err)
+			require.Empty(t, snapshot)
+
 			// The mailbox without any messages has the column as well.
 			snapshot, err = rd.GetMailboxMessageForNewSnapshot(ctx, 3)
 			require.NoError(t, err)
@@ -713,7 +718,7 @@ func TestMigration_V4ModSeq(t *testing.T) {
 		modSeq, changed, err := tx.AddFlagToMessages(ctx, messageIDs[:1], `\Seen`)
 		require.NoError(t, err)
 		require.Equal(t, imap.ModSeq(2), modSeq)
-		require.Equal(t, messageIDs[:1], changed)
+		require.Equal(t, db.MailboxMessageIDs{1: messageIDs[:1]}, changed)
 
 		requireHighestModSeq(t, ctx, tx, 1, 2)
 		requireModSeqs(t, ctx, tx, 1, messageIDs[:1], 2)

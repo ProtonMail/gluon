@@ -612,19 +612,21 @@ func (user *user) setMessageFlags(ctx context.Context, tx db.Transaction, messag
 }
 
 func (user *user) addMessageFlags(ctx context.Context, tx db.Transaction, messageID imap.InternalMessageID, flag string) (state.Update, error) {
-	if _, _, err := tx.AddFlagToMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
+	modSeq, bumped, err := tx.AddFlagToMessages(ctx, []imap.InternalMessageID{messageID}, flag)
+	if err != nil {
 		return nil, err
 	}
 
-	return state.NewRemoteAddMessageFlagsStateUpdate(messageID, flag), nil
+	return state.NewRemoteAddMessageFlagsStateUpdate(messageID, flag, modSeq, bumped), nil
 }
 
 func (user *user) removeMessageFlags(ctx context.Context, tx db.Transaction, messageID imap.InternalMessageID, flag string) (state.Update, error) {
-	if _, _, err := tx.RemoveFlagFromMessages(ctx, []imap.InternalMessageID{messageID}, flag); err != nil {
+	modSeq, bumped, err := tx.RemoveFlagFromMessages(ctx, []imap.InternalMessageID{messageID}, flag)
+	if err != nil {
 		return nil, err
 	}
 
-	return state.NewRemoteRemoveMessageFlagsStateUpdate(messageID, flag), nil
+	return state.NewRemoteRemoveMessageFlagsStateUpdate(messageID, flag, modSeq, bumped), nil
 }
 
 func (user *user) applyMessageDeleted(ctx context.Context, update *imap.MessageDeleted) error {

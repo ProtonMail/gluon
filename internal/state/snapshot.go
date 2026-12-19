@@ -20,6 +20,9 @@ type snapshot struct {
 
 	state    *State
 	messages *snapMsgList
+
+	// highestModSeq is the highest mod-sequence of the mailbox the client has been told about.
+	highestModSeq imap.ModSeq
 }
 
 func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db.Mailbox) (*snapshot, error) {
@@ -28,10 +31,16 @@ func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db
 		return nil, err
 	}
 
+	highestModSeq, err := client.GetMailboxHighestModSeq(ctx, mbox.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	snap := &snapshot{
-		mboxID:   db.NewMailboxIDPair(mbox),
-		state:    state,
-		messages: newMsgList(len(snapshotMessages)),
+		mboxID:        db.NewMailboxIDPair(mbox),
+		state:         state,
+		messages:      newMsgList(len(snapshotMessages)),
+		highestModSeq: highestModSeq,
 	}
 
 	for _, snapshotMessage := range snapshotMessages {
@@ -39,6 +48,7 @@ func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db
 			db.MessageIDPair{InternalID: snapshotMessage.InternalID, RemoteID: snapshotMessage.RemoteID},
 			snapshotMessage.UID,
 			snapshotMessage.GetFlagSet(),
+			snapshotMessage.ModSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -88,6 +98,38 @@ func (snap *snapshot) getMessageFlags(messageID imap.InternalMessageID) (imap.Fl
 	}
 
 	return msg.flags, nil
+}
+
+func (snap *snapshot) getMessageModSeq(messageID imap.InternalMessageID) (imap.ModSeq, error) {
+	msg, ok := snap.messages.get(messageID)
+	if !ok {
+		return 0, ErrNoSuchMessage
+	}
+
+	return msg.modSeq, nil
+}
+
+// raiseMessageModSeq raises the mod-sequence of the message to the given value. It reports whether the value changed.
+func (snap *snapshot) raiseMessageModSeq(messageID imap.InternalMessageID, modSeq imap.ModSeq) (bool, error) {
+	msg, ok := snap.messages.get(messageID)
+	if !ok {
+		return false, ErrNoSuchMessage
+	}
+
+	if modSeq <= msg.modSeq {
+		return false, nil
+	}
+
+	msg.modSeq = modSeq
+
+	snap.raiseHighestModSeq(modSeq)
+
+	return true, nil
+}
+
+// raiseHighestModSeq raises the highest mod-sequence of the mailbox to the given value, it never decreases.
+func (snap *snapshot) raiseHighestModSeq(modSeq imap.ModSeq) {
+	snap.highestModSeq = max(snap.highestModSeq, modSeq)
 }
 
 func (snap *snapshot) setMessageFlags(messageID imap.InternalMessageID, flags imap.FlagSet) error {
@@ -305,19 +347,25 @@ func (snap *snapshot) getMessagesWithoutFlagCount(flag string) int {
 	})
 }
 
-func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet) error {
+func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
+	snap.raiseHighestModSeq(modSeq)
+
 	return snap.messages.insert(
 		messageID,
 		uid,
 		flags,
+		modSeq,
 	)
 }
 
-func (snap *snapshot) appendMessageFromOtherState(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet) error {
+func (snap *snapshot) appendMessageFromOtherState(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
+	snap.raiseHighestModSeq(modSeq)
+
 	snap.messages.insertOutOfOrder(
 		messageID,
 		uid,
 		flags,
+		modSeq,
 	)
 
 	return nil

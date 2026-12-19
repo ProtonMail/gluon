@@ -389,7 +389,7 @@ func (w WriteTracer) SetMailboxMessagesDeletedFlag(
 	mboxID imap.InternalMailboxID,
 	messageIDs []imap.InternalMessageID,
 	deleted bool,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("SetMailboxMessagesDeleteFlag")
 
 	return w.TX.SetMailboxMessagesDeletedFlag(ctx, mboxID, messageIDs, deleted)
@@ -463,7 +463,7 @@ func (w WriteTracer) AddFlagToMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flag string,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("AddFlagsToMessage")
 
 	return w.TX.AddFlagToMessages(ctx, ids, flag)
@@ -473,7 +473,7 @@ func (w WriteTracer) RemoveFlagFromMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flag string,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("RemoveFlagsFromMessages")
 
 	return w.TX.RemoveFlagFromMessages(ctx, ids, flag)
@@ -483,7 +483,7 @@ func (w WriteTracer) SetFlagsOnMessages(
 	ctx context.Context,
 	ids []imap.InternalMessageID,
 	flags imap.FlagSet,
-) (imap.ModSeq, []imap.InternalMessageID, error) {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("SetFlagsOnMessages")
 
 	return w.TX.SetFlagsOnMessages(ctx, ids, flags)

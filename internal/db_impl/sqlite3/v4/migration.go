@@ -12,7 +12,7 @@ import (
 // Migration adds the tables and columns needed to track RFC 7162 mod-sequences.
 //
 // A failing migration causes the database to be deleted and all messages to be downloaded again, so this migration
-// only adds tables and columns and skips everything it does not find instead of failing.
+// only adds tables and columns and skips everything that is already there instead of failing.
 type Migration struct{}
 
 func (m Migration) Run(ctx context.Context, tx utils.QueryWrapper, _ imap.UIDValidityGenerator) error {
@@ -116,8 +116,9 @@ func (m Migration) Run(ctx context.Context, tx utils.QueryWrapper, _ imap.UIDVal
 	return nil
 }
 
-// addModSeqColumn adds the mod-sequence column to the message table of the given mailbox. Mailboxes without a message
-// table or tables that already have the column are skipped.
+// addModSeqColumn adds the mod-sequence column to the message table of the given mailbox. Tables that already have the
+// column are skipped. A mailbox without a message table gets an empty one, as the code that bumps mod-sequences writes
+// to the table of every mailbox that contains a message.
 func addModSeqColumn(ctx context.Context, tx utils.QueryWrapper, mboxID imap.InternalMailboxID) error {
 	tableName := v1.MailboxMessageTableName(mboxID)
 
@@ -128,6 +129,10 @@ func addModSeqColumn(ctx context.Context, tx utils.QueryWrapper, mboxID imap.Int
 	}
 
 	if !tableExists {
+		if _, err := utils.ExecQuery(ctx, tx, CreateMailboxMessageTableQuery(mboxID)); err != nil {
+			return fmt.Errorf("failed to create missing message table of mailbox %v: %w", mboxID, err)
+		}
+
 		return nil
 	}
 

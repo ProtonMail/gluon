@@ -9,20 +9,32 @@ import (
 	"github.com/ProtonMail/gluon/internal/contexts"
 )
 
-type RemoteAddMessageFlagsStateUpdate struct {
-	MessageIDStateFilter
-	flag string
+func newRemoteFlagModSeqs(modSeq imap.ModSeq, bumped db.MailboxMessageIDs) *flagModSeqs {
+	modSeqs := newFlagModSeqs()
+	modSeqs.add(modSeq, bumped)
+
+	return modSeqs
 }
 
-func NewRemoteAddMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string) Update {
+type RemoteAddMessageFlagsStateUpdate struct {
+	MessageIDStateFilter
+	flag    string
+	modSeqs *flagModSeqs
+}
+
+// NewRemoteAddMessageFlagsStateUpdate creates an update for a flag that was added to the message by the remote. The
+// mod-sequence is the one the database assigned to the change in the mailboxes that were bumped, sessions of other
+// mailboxes report 0.
+func NewRemoteAddMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string, modSeq imap.ModSeq, bumped db.MailboxMessageIDs) Update {
 	return &RemoteAddMessageFlagsStateUpdate{
 		MessageIDStateFilter: MessageIDStateFilter{MessageID: messageID},
 		flag:                 flag,
+		modSeqs:              newRemoteFlagModSeqs(modSeq, bumped),
 	}
 }
 
 func (u *RemoteAddMessageFlagsStateUpdate) Apply(ctx context.Context, tx db.Transaction, s *State) error {
-	return s.PushResponder(ctx, tx, NewFetch(u.MessageID, imap.NewFlagSet(u.flag), contexts.IsUID(ctx), contexts.IsSilent(ctx), false, FetchFlagOpAdd))
+	return s.PushResponder(ctx, tx, NewFetch(u.MessageID, imap.NewFlagSet(u.flag), contexts.IsUID(ctx), contexts.IsSilent(ctx), false, FetchFlagOpAdd, u.modSeqs.get(s.snap.mboxID.InternalID, u.MessageID)))
 }
 
 func (u *RemoteAddMessageFlagsStateUpdate) String() string {
@@ -31,18 +43,23 @@ func (u *RemoteAddMessageFlagsStateUpdate) String() string {
 
 type RemoteRemoveMessageFlagsStateUpdate struct {
 	MessageIDStateFilter
-	flag string
+	flag    string
+	modSeqs *flagModSeqs
 }
 
-func NewRemoteRemoveMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string) Update {
+// NewRemoteRemoveMessageFlagsStateUpdate creates an update for a flag that was removed from the message by the remote.
+// The mod-sequence is the one the database assigned to the change in the mailboxes that were bumped, sessions of other
+// mailboxes report 0.
+func NewRemoteRemoveMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string, modSeq imap.ModSeq, bumped db.MailboxMessageIDs) Update {
 	return &RemoteRemoveMessageFlagsStateUpdate{
 		MessageIDStateFilter: MessageIDStateFilter{MessageID: messageID},
 		flag:                 flag,
+		modSeqs:              newRemoteFlagModSeqs(modSeq, bumped),
 	}
 }
 
 func (u *RemoteRemoveMessageFlagsStateUpdate) Apply(ctx context.Context, tx db.Transaction, s *State) error {
-	return s.PushResponder(ctx, tx, NewFetch(u.MessageID, imap.NewFlagSet(u.flag), contexts.IsUID(ctx), contexts.IsSilent(ctx), false, FetchFlagOpRem))
+	return s.PushResponder(ctx, tx, NewFetch(u.MessageID, imap.NewFlagSet(u.flag), contexts.IsUID(ctx), contexts.IsSilent(ctx), false, FetchFlagOpRem, u.modSeqs.get(s.snap.mboxID.InternalID, u.MessageID)))
 }
 
 func (u *RemoteRemoveMessageFlagsStateUpdate) String() string {
