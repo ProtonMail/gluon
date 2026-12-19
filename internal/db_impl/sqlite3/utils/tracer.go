@@ -123,6 +123,12 @@ func (r ReadTracer) GetMailboxAttributes(ctx context.Context, mboxID imap.Intern
 	return r.RD.GetMailboxAttributes(ctx, mboxID)
 }
 
+func (r ReadTracer) GetMailboxStatus(ctx context.Context, mboxID imap.InternalMailboxID) (db.MailboxStatus, error) {
+	r.Entry.Tracef("GetMailboxStatus")
+
+	return r.RD.GetMailboxStatus(ctx, mboxID)
+}
+
 func (r ReadTracer) GetMailboxUID(ctx context.Context, mboxID imap.InternalMailboxID) (imap.UID, error) {
 	r.Entry.Tracef("GetMailboxUID")
 

@@ -41,6 +41,10 @@ type MailboxReadOps interface {
 
 	GetMailboxMessageCount(ctx context.Context, mboxID imap.InternalMailboxID) (int, error)
 
+	// GetMailboxStatus returns the message counts, the next UID and the highest mod-sequence of the mailbox without
+	// loading its messages. All values are read from a consistent view of the database.
+	GetMailboxStatus(ctx context.Context, mboxID imap.InternalMailboxID) (MailboxStatus, error)
+
 	GetMailboxMessageCountWithRemoteID(ctx context.Context, mboxID imap.MailboxID) (int, error)
 
 	GetMailboxFlags(ctx context.Context, mboxID imap.InternalMailboxID) (imap.FlagSet, error)
@@ -134,6 +138,20 @@ type MailboxWriteOps interface {
 	AddFlagsToAllMailboxes(ctx context.Context, flags ...string) error
 
 	AddPermFlagsToAllMailboxes(ctx context.Context, flags ...string) error
+}
+
+// MailboxStatus holds the values needed to answer a STATUS command for a mailbox.
+type MailboxStatus struct {
+	// Messages is the number of messages in the mailbox.
+	Messages int
+	// Recent is the number of messages with the \Recent flag.
+	Recent int
+	// Unseen is the number of messages without the \Seen flag. The flag is matched case-insensitively.
+	Unseen int
+	// UIDNext is the UID the next message added to the mailbox will get.
+	UIDNext imap.UID
+	// HighestModSeq is the highest mod-sequence of the mailbox.
+	HighestModSeq imap.ModSeq
 }
 
 type SnapshotMessageResult struct {

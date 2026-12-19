@@ -172,6 +172,82 @@ func (r readOps) GetMailboxMessageCount(ctx context.Context, mboxID imap.Interna
 	return utils.MapQueryRow[int](ctx, r.qw, query)
 }
 
+func (r readOps) GetMailboxStatus(ctx context.Context, mboxID imap.InternalMailboxID) (db.MailboxStatus, error) {
+	var status db.MailboxStatus
+
+	var err error
+
+	if status.Messages, err = r.GetMailboxMessageCount(ctx, mboxID); err != nil {
+		return db.MailboxStatus{}, err
+	}
+
+	if status.Recent, err = r.GetMailboxRecentCount(ctx, mboxID); err != nil {
+		return db.MailboxStatus{}, err
+	}
+
+	if status.UIDNext, err = r.GetMailboxUID(ctx, mboxID); err != nil {
+		return db.MailboxStatus{}, err
+	}
+
+	if status.HighestModSeq, err = r.GetMailboxHighestModSeq(ctx, mboxID); err != nil {
+		return db.MailboxStatus{}, err
+	}
+
+	seen, err := r.getMailboxSeenCount(ctx, mboxID)
+	if err != nil {
+		return db.MailboxStatus{}, err
+	}
+
+	status.Unseen = status.Messages - seen
+
+	return status, nil
+}
+
+// getMailboxSeenCount returns the number of messages of the mailbox that have the \Seen flag.
+//
+// Flag values are stored as given by the client or connector, so the same flag can be stored with different cases,
+// while the snapshot treats flags as case-insensitive. To match every spelling and still use the (value, message_id)
+// primary key, the lookup is done for each of the case variants of the flag. The sub-query removes messages that carry
+// several spellings at once.
+func (r readOps) getMailboxSeenCount(ctx context.Context, mboxID imap.InternalMailboxID) (int, error) {
+	variants := caseVariants(imap.FlagSeenLowerCase)
+
+	query := fmt.Sprintf("SELECT COUNT(*) FROM (SELECT DISTINCT `f`.`%[1]v` FROM `%[2]v` AS f WHERE `f`.`%[3]v` IN (%[4]v)) AS s "+
+		"INNER JOIN %[5]v AS m ON `m`.`%[6]v` = `s`.`%[1]v`",
+		v1.MessageFlagsFieldMessageID,
+		v1.MessageFlagsTableName,
+		v1.MessageFlagsFieldValue,
+		utils.GenSQLIn(len(variants)),
+		v1.MailboxMessageTableName(mboxID),
+		v1.MailboxMessagesFieldMessageID,
+	)
+
+	return utils.MapQueryRow[int](ctx, r.qw, query, utils.MapSliceToAny(variants)...)
+}
+
+// caseVariants returns all strings that are equal to the given lower case string if case is ignored. Only ASCII
+// letters have more than one spelling, which is all that is needed for the IMAP system flags.
+func caseVariants(lower string) []string {
+	variants := []string{""}
+
+	for _, c := range lower {
+		upper := strings.ToUpper(string(c))
+		next := make([]string, 0, len(variants)*2)
+
+		for _, v := range variants {
+			next = append(next, v+string(c))
+
+			if upper != string(c) {
+				next = append(next, v+upper)
+			}
+		}
+
+		variants = next
+	}
+
+	return variants
+}
+
 func (r readOps) GetMailboxMessageCountWithRemoteID(ctx context.Context, mboxID imap.MailboxID) (int, error) {
 	internalID, err := r.GetMailboxIDFromRemoteID(ctx, mboxID)
 	if err != nil {

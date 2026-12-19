@@ -31,7 +31,48 @@ func (s *Session) handleStatus(ctx context.Context, tag string, cmd *command.Sta
 		return err
 	}
 
-	if err := s.state.Mailbox(ctx, nameUTF8, func(mailbox *state.Mailbox) error {
+	// The status of a mailbox that is not selected is read with aggregate queries instead of loading all its messages.
+	status, unselected, err := s.state.MailboxStatus(ctx, nameUTF8)
+	if err != nil {
+		return err
+	}
+
+	if unselected {
+		responses, err := s.state.Flush(ctx, true)
+		if err != nil {
+			return err
+		}
+
+		for _, res := range responses {
+			ch <- res
+		}
+
+		var items []response.Item
+
+		for _, att := range cmd.Attributes {
+			switch att {
+			case command.StatusAttributeMessages:
+				items = append(items, response.ItemMessages(status.Messages))
+
+			case command.StatusAttributeRecent:
+				items = append(items, response.ItemRecent(status.Recent))
+
+			case command.StatusAttributeUIDNext:
+				items = append(items, response.ItemUIDNext(status.UIDNext))
+
+			case command.StatusAttributeUIDValidity:
+				items = append(items, response.ItemUIDValidity(status.UIDValidity))
+
+			case command.StatusAttributeUnseen:
+				items = append(items, response.ItemUnseen(uint32(status.Unseen)))
+
+			case command.StatusAttributeHighestModSeq:
+				items = append(items, highestModSeqItem(status.HighestModSeq))
+			}
+		}
+
+		ch <- response.Status().WithMailbox(cmd.Mailbox).WithItems(items...)
+	} else if err := s.state.Mailbox(ctx, nameUTF8, func(mailbox *state.Mailbox) error {
 		if mailbox.Selected() {
 			if err := flush(ctx, mailbox, true, ch); err != nil {
 				return err

@@ -529,6 +529,58 @@ func (state *State) Mailbox(ctx context.Context, name string, fn func(*Mailbox) 
 	return fn(newMailbox(mbox, state, snap))
 }
 
+// MailboxStatus holds the values needed to answer a STATUS command.
+type MailboxStatus struct {
+	db.MailboxStatus
+
+	UIDValidity imap.UID
+}
+
+// Flush sends the pending responses of the selected mailbox, if there is any.
+func (state *State) Flush(ctx context.Context, permitExpunge bool) ([]response.Response, error) {
+	return state.flushResponses(ctx, permitExpunge)
+}
+
+// MailboxStatus returns the status of the mailbox with the given name if it is not the currently selected mailbox.
+// The values are read with aggregate queries, without loading the messages of the mailbox. If the mailbox is the
+// selected one, false is returned and the caller has to answer from the snapshot (see Mailbox), because the values
+// have to match what the client has been told.
+func (state *State) MailboxStatus(ctx context.Context, name string) (MailboxStatus, bool, error) {
+	var status MailboxStatus
+
+	selected := false
+
+	if err := state.user.GetDB().Read(ctx, func(ctx context.Context, client db.ReadOnly) error {
+		mbox, err := client.GetMailboxByName(ctx, name)
+		if err != nil {
+			return err
+		}
+
+		if state.snap != nil && state.snap.mboxID.InternalID == mbox.ID {
+			selected = true
+
+			return nil
+		}
+
+		mboxStatus, err := client.GetMailboxStatus(ctx, mbox.ID)
+		if err != nil {
+			return err
+		}
+
+		status = MailboxStatus{MailboxStatus: mboxStatus, UIDValidity: mbox.UIDValidity}
+
+		return nil
+	}); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return MailboxStatus{}, false, ErrNoSuchMailbox
+		}
+
+		return MailboxStatus{}, false, err
+	}
+
+	return status, !selected, nil
+}
+
 // AppendOnlyMailbox does not guarantee that the mailbox snapshot is loaded data from the database
 // and passes true into the function if the currently selected mailbox matches the requested mailbox.
 // It can only be used for appending.
