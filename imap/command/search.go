@@ -241,7 +241,8 @@ func handleSearchKey(keyword rfcparser.String, p *rfcparser.Parser, depth int) (
 	                    "UNKEYWORD" SP flag-keyword / "UNSEEN" /
 	                      ; Above this line were in [IMAP2]
 	                    "DRAFT" / "HEADER" SP header-fld-name SP astring /
-	                    "LARGER" SP number / "NOT" SP search-key /
+	                    "LARGER" SP number / "MODSEQ" [SP entry-name SP entry-type-req] SP
+	                    mod-sequence-valzer / "NOT" SP search-key /
 	                    "OR" SP search-key SP search-key /
 	                    "SENTBEFORE" SP date / "SENTON" SP date /
 	                    "SENTSINCE" SP date / "SMALLER" SP number /
@@ -404,6 +405,9 @@ func handleSearchKey(keyword rfcparser.String, p *rfcparser.Parser, depth int) (
 
 		return &SearchKeyLarger{Value: value}, nil
 
+	case "modseq":
+		return parseSearchKeyModSeq(p)
+
 	case "not":
 		if err := p.Consume(rfcparser.TokenTypeSP, "expected space after NOT"); err != nil {
 			return nil, err
@@ -487,6 +491,59 @@ func handleSearchKey(keyword rfcparser.String, p *rfcparser.Parser, depth int) (
 	default:
 		return nil, p.MakeErrorAtOffset(fmt.Sprintf("unknown search key '%v'", keyword.Value), keyword.Offset)
 	}
+}
+
+func parseSearchKeyModSeq(p *rfcparser.Parser) (SearchKey, error) {
+	// search-modsupport = "MODSEQ" [search-modseq-ext] SP mod-sequence-valzer
+	// search-modseq-ext = SP entry-name SP entry-type-req
+	//nolint:dupword
+	// entry-type-req    = entry-type-resp / "all"
+	// entry-type-resp   = "priv" / "shared"
+	if err := p.Consume(rfcparser.TokenTypeSP, "expected space"); err != nil {
+		return nil, err
+	}
+
+	var key SearchKeyModSeq
+
+	if p.Check(rfcparser.TokenTypeDQuote) {
+		entryName, err := p.ParseQuoted()
+		if err != nil {
+			return nil, err
+		}
+
+		key.EntryName = entryName.Value
+
+		if err := p.Consume(rfcparser.TokenTypeSP, "expected space after entry name"); err != nil {
+			return nil, err
+		}
+
+		entryType, err := p.CollectBytesWhileMatches(rfcparser.TokenTypeChar)
+		if err != nil {
+			return nil, err
+		}
+
+		entryTypeStr := entryType.IntoString().ToLower()
+
+		switch entryTypeStr.Value {
+		case "priv", "shared", "all":
+			key.EntryType = entryTypeStr.Value
+		default:
+			return nil, p.MakeErrorAtOffset(fmt.Sprintf("unknown entry type '%v'", entryTypeStr.Value), entryTypeStr.Offset)
+		}
+
+		if err := p.Consume(rfcparser.TokenTypeSP, "expected space after entry type"); err != nil {
+			return nil, err
+		}
+	}
+
+	value, err := ParseModSeqValzer(p)
+	if err != nil {
+		return nil, err
+	}
+
+	key.Value = value
+
+	return &key, nil
 }
 
 func parseStringKeyAString(p *rfcparser.Parser) (string, error) {

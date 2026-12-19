@@ -87,6 +87,7 @@ func NewParser(s *rfcparser.Scanner, options ...Option) *Parser {
 		"copy":        &CopyCommandParser{},
 		"move":        &MoveCommandParser{},
 		"uid":         NewUIDCommandParser(),
+		"enable":      &EnableCommandParser{},
 		"id":          &IDCommandParser{},
 	}
 

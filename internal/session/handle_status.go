@@ -49,6 +49,10 @@ func (s *Session) handleStatus(ctx context.Context, tag string, cmd *command.Sta
 
 			case command.StatusAttributeUnseen:
 				items = append(items, response.ItemUnseen(uint32(mailbox.GetMessagesWithoutFlagCount(imap.FlagSeen))))
+
+			case command.StatusAttributeHighestModSeq:
+				// The attribute is parsed but CONDSTORE is not supported by the session yet.
+				return ErrNotImplemented
 			}
 		}
 

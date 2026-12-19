@@ -15,6 +15,7 @@ const (
 	StatusAttributeUIDNext
 	StatusAttributeUIDValidity
 	StatusAttributeUnseen
+	StatusAttributeHighestModSeq
 )
 
 func (s StatusAttribute) String() string {
@@ -29,6 +30,8 @@ func (s StatusAttribute) String() string {
 		return "UIDVALIDITY"
 	case StatusAttributeUnseen:
 		return "UNSEEN"
+	case StatusAttributeHighestModSeq:
+		return "HIGHESTMODSEQ"
 	default:
 		return "UNKNOWN"
 	}
@@ -111,7 +114,7 @@ func (StatusCommandParser) FromParser(p *rfcparser.Parser) (Payload, error) {
 
 func parseStatusAttribute(p *rfcparser.Parser) (StatusAttribute, error) {
 	//status-att      = "MESSAGES" / "RECENT" / "UIDNEXT" / "UIDVALIDITY" /
-	//                   "UNSEEN"
+	//                   "UNSEEN" / "HIGHESTMODSEQ"
 	attribute, err := p.CollectBytesWhileMatches(rfcparser.TokenTypeChar)
 	if err != nil {
 		return 0, err
@@ -129,6 +132,8 @@ func parseStatusAttribute(p *rfcparser.Parser) (StatusAttribute, error) {
 		return StatusAttributeUIDValidity, nil
 	case "unseen":
 		return StatusAttributeUnseen, nil
+	case "highestmodseq":
+		return StatusAttributeHighestModSeq, nil
 	default:
 		return 0, p.MakeErrorAtOffset(fmt.Sprintf("unknown status attribute '%v'", attributeStr), attributeStr.Offset)
 	}

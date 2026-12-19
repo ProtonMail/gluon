@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ProtonMail/gluon/imap"
 	"github.com/bradenaw/juniper/xslices"
 )
 
@@ -304,6 +305,26 @@ func (s SearchKeyLarger) String() string {
 }
 
 func (s SearchKeyLarger) SanitizedString() string {
+	return s.String()
+}
+
+// SearchKeyModSeq is the MODSEQ search key defined in RFC 7162. EntryName and EntryType are empty if the client did not
+// specify them, otherwise EntryType is one of "priv", "shared" or "all".
+type SearchKeyModSeq struct {
+	EntryName string
+	EntryType string
+	Value     imap.ModSeq
+}
+
+func (s SearchKeyModSeq) String() string {
+	if s.EntryName == "" {
+		return fmt.Sprintf("MODSEQ %v", s.Value)
+	}
+
+	return fmt.Sprintf("MODSEQ %q %v %v", s.EntryName, s.EntryType, s.Value)
+}
+
+func (s SearchKeyModSeq) SanitizedString() string {
 	return s.String()
 }
 
