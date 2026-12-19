@@ -34,3 +34,27 @@ func TestOkUIDValidity(t *testing.T) {
 func TestOkReadOnly(t *testing.T) {
 	assert.Equal(t, `* OK [READ-ONLY]`, Ok().WithItems(ItemReadOnly()).String())
 }
+
+func TestOkHighestModSeq(t *testing.T) {
+	assert.Equal(t, `* OK [HIGHESTMODSEQ 715194045007]`, Ok().WithItems(ItemHighestModSeq(715194045007)).String())
+}
+
+func TestOkHighestModSeqWithMessage(t *testing.T) {
+	assert.Equal(
+		t,
+		`* OK [HIGHESTMODSEQ 12] Highest`,
+		Ok().WithItems(ItemHighestModSeq(12)).WithMessage("Highest").String(),
+	)
+}
+
+func TestOkClosed(t *testing.T) {
+	assert.Equal(t, `* OK [CLOSED] Previous mailbox is now closed`, Ok().WithItems(ItemClosed()).WithMessage("Previous mailbox is now closed").String())
+}
+
+func TestOkModified(t *testing.T) {
+	assert.Equal(
+		t,
+		`tag OK [MODIFIED 7,9:11] Conditional STORE failed`,
+		Ok("tag").WithItems(ItemModified([]imap.UID{7, 9, 10, 11})).WithMessage("Conditional STORE failed").String(),
+	)
+}

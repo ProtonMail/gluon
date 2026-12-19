@@ -16,3 +16,11 @@ func TestFetch(t *testing.T) {
 			String(),
 	)
 }
+
+func TestFetchModSeq(t *testing.T) {
+	assert.Equal(
+		t,
+		`* 23 FETCH (UID 4 MODSEQ (624140003))`,
+		Fetch(23).WithItems(ItemUID(4), ItemModSeq(624140003)).String(),
+	)
+}

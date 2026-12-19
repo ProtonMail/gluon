@@ -17,3 +17,11 @@ func TestStatus(t *testing.T) {
 			String(),
 	)
 }
+
+func TestStatusHighestModSeq(t *testing.T) {
+	assert.Equal(
+		t,
+		`* STATUS "blurdybloop" (UIDNEXT 4392 HIGHESTMODSEQ 7011231777)`,
+		Status().WithMailbox("blurdybloop").WithItems(ItemUIDNext(4392), ItemHighestModSeq(7011231777)).String(),
+	)
+}
