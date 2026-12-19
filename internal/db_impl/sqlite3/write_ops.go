@@ -651,6 +651,23 @@ func (w writeOps) SetFlagsOnMessages(ctx context.Context, ids []imap.InternalMes
 	// GODT-2522: can silently ignore duplicates with INSERT OR IGNORE INTO ... if constraint exists.
 	flagSlice := flags.ToSliceUnsorted()
 
+	if len(flagSlice) == 0 {
+		for _, chunk := range xslices.Chunk(ids, db.ChunkLimit) {
+			query := fmt.Sprintf(
+				"DELETE FROM %v WHERE `%v` IN (%v)",
+				v1.MessageFlagsTableName,
+				v1.MessageFlagsFieldMessageID,
+				utils.GenSQLIn(len(chunk)),
+			)
+
+			if _, err := utils.ExecQuery(ctx, w.qw, query, utils.MapSliceToAny(chunk)...); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
 	flagsSQLIn := utils.GenSQLIn(len(flagSlice))
 
 	for _, chunk := range xslices.Chunk(ids, db.ChunkLimit/2) {

@@ -373,3 +373,40 @@ func TestStoreFlagsPersistBetweenRuns(t *testing.T) {
 		}).check()
 	})
 }
+
+func TestStoreEmptyFlagListClearsStoredFlags(t *testing.T) {
+	runOneToOneTestWithAuth(t, defaultServerOptions(t), func(c *testConnection, _ *testSession) {
+		c.C("b001 CREATE saved-messages")
+		c.S("b001 OK CREATE")
+
+		c.doAppend(`saved-messages`, buildRFC5322TestLiteral(`To: 1@pm.me`), `\Seen`).expect("OK")
+		c.doAppend(`saved-messages`, buildRFC5322TestLiteral(`To: 2@pm.me`), `\Seen`).expect("OK")
+
+		c.C(`A002 SELECT saved-messages`)
+		c.Se(`A002 OK [READ-WRITE] SELECT`)
+
+		// Give the messages a system flag and a keyword.
+		c.C(`A003 STORE 1:2 +FLAGS (\Flagged Keyword)`)
+		c.S(`* 1 FETCH (FLAGS (Keyword \Flagged \Recent \Seen))`,
+			`* 2 FETCH (FLAGS (Keyword \Flagged \Recent \Seen))`)
+		c.OK(`A003`)
+
+		// Clear all flags of the first message and all but \Deleted of the second one.
+		c.C(`A004 STORE 1 FLAGS ()`)
+		c.S(`* 1 FETCH (FLAGS (\Recent))`)
+		c.OK(`A004`)
+		c.C(`A005 STORE 2 FLAGS (\Deleted)`)
+		c.S(`* 2 FETCH (FLAGS (\Deleted \Recent))`)
+		c.OK(`A005`)
+
+		// Reselecting the mailbox must not bring the cleared flags back.
+		c.C(`A006 UNSELECT`)
+		c.OK(`A006`)
+		c.C(`A007 SELECT saved-messages`)
+		c.Se(`A007 OK [READ-WRITE] SELECT`)
+		c.C(`A008 FETCH 1:2 (FLAGS)`)
+		c.S(`* 1 FETCH (FLAGS ())`,
+			`* 2 FETCH (FLAGS (\Deleted))`)
+		c.OK(`A008`)
+	})
+}
