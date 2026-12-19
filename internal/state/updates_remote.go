@@ -17,9 +17,10 @@ func newRemoteFlagModSeqs(modSeq imap.ModSeq, bumped db.MailboxMessageIDs) *flag
 }
 
 type RemoteAddMessageFlagsStateUpdate struct {
-	MessageIDStateFilter
-	flag    string
-	modSeqs *flagModSeqs
+	SnapFilter
+	MessageID imap.InternalMessageID
+	flag      string
+	modSeqs   *flagModSeqs
 }
 
 // NewRemoteAddMessageFlagsStateUpdate creates an update for a flag that was added to the message by the remote. The
@@ -27,9 +28,10 @@ type RemoteAddMessageFlagsStateUpdate struct {
 // mailboxes report 0.
 func NewRemoteAddMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string, modSeq imap.ModSeq, bumped db.MailboxMessageIDs) Update {
 	return &RemoteAddMessageFlagsStateUpdate{
-		MessageIDStateFilter: MessageIDStateFilter{MessageID: messageID},
-		flag:                 flag,
-		modSeqs:              newRemoteFlagModSeqs(modSeq, bumped),
+		SnapFilter: NewRemoteMessageStateFilter(messageID, bumped),
+		MessageID:  messageID,
+		flag:       flag,
+		modSeqs:    newRemoteFlagModSeqs(modSeq, bumped),
 	}
 }
 
@@ -38,13 +40,14 @@ func (u *RemoteAddMessageFlagsStateUpdate) Apply(ctx context.Context, tx db.Tran
 }
 
 func (u *RemoteAddMessageFlagsStateUpdate) String() string {
-	return fmt.Sprintf("RemoteAddMessageFlagsStateUpdate %v flag = %v", u.MessageIDStateFilter.String(), u.flag)
+	return fmt.Sprintf("RemoteAddMessageFlagsStateUpdate message = %v flag = %v", u.MessageID.ShortID(), u.flag)
 }
 
 type RemoteRemoveMessageFlagsStateUpdate struct {
-	MessageIDStateFilter
-	flag    string
-	modSeqs *flagModSeqs
+	SnapFilter
+	MessageID imap.InternalMessageID
+	flag      string
+	modSeqs   *flagModSeqs
 }
 
 // NewRemoteRemoveMessageFlagsStateUpdate creates an update for a flag that was removed from the message by the remote.
@@ -52,9 +55,10 @@ type RemoteRemoveMessageFlagsStateUpdate struct {
 // mailboxes report 0.
 func NewRemoteRemoveMessageFlagsStateUpdate(messageID imap.InternalMessageID, flag string, modSeq imap.ModSeq, bumped db.MailboxMessageIDs) Update {
 	return &RemoteRemoveMessageFlagsStateUpdate{
-		MessageIDStateFilter: MessageIDStateFilter{MessageID: messageID},
-		flag:                 flag,
-		modSeqs:              newRemoteFlagModSeqs(modSeq, bumped),
+		SnapFilter: NewRemoteMessageStateFilter(messageID, bumped),
+		MessageID:  messageID,
+		flag:       flag,
+		modSeqs:    newRemoteFlagModSeqs(modSeq, bumped),
 	}
 }
 
@@ -63,7 +67,7 @@ func (u *RemoteRemoveMessageFlagsStateUpdate) Apply(ctx context.Context, tx db.T
 }
 
 func (u *RemoteRemoveMessageFlagsStateUpdate) String() string {
-	return fmt.Sprintf("RemoteRemoveMessageFlagsStateUpdate %v flag = %v", u.MessageIDStateFilter.String(), u.flag)
+	return fmt.Sprintf("RemoteRemoveMessageFlagsStateUpdate message = %v flag = %v", u.MessageID.ShortID(), u.flag)
 }
 
 type RemoteMessageDeletedStateUpdate struct {

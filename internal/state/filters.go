@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ProtonMail/gluon/db"
 	"github.com/ProtonMail/gluon/imap"
 )
 
@@ -24,6 +25,39 @@ func (*AllStateFilter) String() string {
 
 func NewAllStateFilter() SnapFilter {
 	return &AllStateFilter{}
+}
+
+// RemoteMessageStateFilter selects the states that can be affected by a change of a message: the ones that show the
+// message and the ones of a mailbox that the database bumped for the change. The message of a state of a bumped mailbox
+// can still be unknown to the snapshot, if the EXISTS that announces it has not been handled yet.
+type RemoteMessageStateFilter struct {
+	MessageID imap.InternalMessageID
+	MBoxIDs   map[imap.InternalMailboxID]struct{}
+}
+
+func NewRemoteMessageStateFilter(msgID imap.InternalMessageID, bumped db.MailboxMessageIDs) SnapFilter {
+	mboxIDs := make(map[imap.InternalMailboxID]struct{}, len(bumped))
+	for mboxID := range bumped {
+		mboxIDs[mboxID] = struct{}{}
+	}
+
+	return &RemoteMessageStateFilter{MessageID: msgID, MBoxIDs: mboxIDs}
+}
+
+func (f *RemoteMessageStateFilter) Filter(s *State) bool {
+	if s.snap == nil {
+		return false
+	}
+
+	if _, ok := f.MBoxIDs[s.snap.mboxID.InternalID]; ok {
+		return true
+	}
+
+	return s.snap.hasMessage(f.MessageID)
+}
+
+func (f *RemoteMessageStateFilter) String() string {
+	return fmt.Sprintf("message = %v or %v bumped mailboxes", f.MessageID.ShortID(), len(f.MBoxIDs))
 }
 
 type MBoxIDStateFilter struct {

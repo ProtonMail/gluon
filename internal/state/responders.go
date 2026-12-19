@@ -47,7 +47,7 @@ func NewMessageIDResponderStateUpdate(id imap.InternalMessageID, responders ...R
 }
 
 func NewMessageIDAndMailboxIDResponderStateUpdate(messageID imap.InternalMessageID, mboxID imap.InternalMailboxID, responders ...Responder) Update {
-	return &responderStateUpdate{SnapFilter: NewMessageAndMBoxIDStateFilter(messageID, mboxID), responders: responders}
+	return &responderStateUpdate{SnapFilter: NewMBoxIDStateFilter(mboxID), responders: responders}
 }
 
 type Responder interface {
