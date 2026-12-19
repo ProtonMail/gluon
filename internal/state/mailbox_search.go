@@ -707,14 +707,11 @@ func buildSearchOpUID(m *Mailbox, key *command.SearchKeyUID) (*buildSearchOpResu
 		return nil, err
 	}
 
-	op := func(s *searchData) (bool, error) {
-		for _, v := range intervals {
-			if v.contains(s.message.UID) {
-				return true, nil
-			}
-		}
+	// Clients may send sets with thousands of ranges, so normalize once and binary search per message.
+	intervals = normalizeUIDIntervals(intervals)
 
-		return false, nil
+	op := func(s *searchData) (bool, error) {
+		return uidIntervalsContain(intervals, s.message.UID), nil
 	}
 
 	return newBuildSearchOpResult(op), nil
@@ -776,14 +773,11 @@ func buildSearchOpSeqSet(m *Mailbox, key *command.SearchKeySeqSet) (*buildSearch
 		return nil, err
 	}
 
-	op := func(s *searchData) (bool, error) {
-		for _, v := range intervals {
-			if v.contains(s.message.Seq) {
-				return true, nil
-			}
-		}
+	// Clients may send sets with thousands of ranges, so normalize once and binary search per message.
+	intervals = normalizeSeqIntervals(intervals)
 
-		return false, nil
+	op := func(s *searchData) (bool, error) {
+		return seqIntervalsContain(intervals, s.message.Seq), nil
 	}
 
 	return newBuildSearchOpResult(op), nil

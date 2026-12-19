@@ -1,7 +1,11 @@
 package state
 
 import (
+	"cmp"
 	"context"
+	"math"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/ProtonMail/gluon/db"
@@ -163,6 +167,70 @@ type UIDInterval struct {
 
 func (u UIDInterval) contains(uid imap.UID) bool {
 	return uid >= u.begin && uid <= u.end
+}
+
+// normalizeSeqIntervals returns the given intervals sorted by begin with all overlapping and adjacent intervals merged.
+// The input slice is not modified.
+func normalizeSeqIntervals(intervals []SeqInterval) []SeqInterval {
+	if len(intervals) == 0 {
+		return nil
+	}
+
+	sorted := slices.Clone(intervals)
+	slices.SortFunc(sorted, func(a, b SeqInterval) int { return cmp.Compare(a.begin, b.begin) })
+
+	res := sorted[:1]
+
+	for _, v := range sorted[1:] {
+		last := &res[len(res)-1]
+
+		if last.end == math.MaxUint32 || v.begin <= last.end+1 {
+			last.end = max(last.end, v.end)
+		} else {
+			res = append(res, v)
+		}
+	}
+
+	return res
+}
+
+// seqIntervalsContain reports whether seq lies within one of the given intervals, which must be normalized.
+func seqIntervalsContain(intervals []SeqInterval, seq imap.SeqID) bool {
+	i := sort.Search(len(intervals), func(i int) bool { return intervals[i].end >= seq })
+
+	return i < len(intervals) && intervals[i].contains(seq)
+}
+
+// normalizeUIDIntervals returns the given intervals sorted by begin with all overlapping and adjacent intervals merged.
+// The input slice is not modified.
+func normalizeUIDIntervals(intervals []UIDInterval) []UIDInterval {
+	if len(intervals) == 0 {
+		return nil
+	}
+
+	sorted := slices.Clone(intervals)
+	slices.SortFunc(sorted, func(a, b UIDInterval) int { return cmp.Compare(a.begin, b.begin) })
+
+	res := sorted[:1]
+
+	for _, v := range sorted[1:] {
+		last := &res[len(res)-1]
+
+		if last.end == math.MaxUint32 || v.begin <= last.end+1 {
+			last.end = max(last.end, v.end)
+		} else {
+			res = append(res, v)
+		}
+	}
+
+	return res
+}
+
+// uidIntervalsContain reports whether uid lies within one of the given intervals, which must be normalized.
+func uidIntervalsContain(intervals []UIDInterval, uid imap.UID) bool {
+	i := sort.Search(len(intervals), func(i int) bool { return intervals[i].end >= uid })
+
+	return i < len(intervals) && intervals[i].contains(uid)
 }
 
 func (snap *snapshot) resolveSeqInterval(seq []command.SeqRange) ([]SeqInterval, error) {

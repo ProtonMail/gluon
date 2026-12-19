@@ -1,6 +1,8 @@
 package state
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/ProtonMail/gluon/db"
@@ -231,4 +233,88 @@ func must[T any](val T, ok bool) T {
 	}
 
 	return val
+}
+
+func TestNormalizeUIDIntervals(t *testing.T) {
+	uidIv := func(begin, end imap.UID) UIDInterval { return UIDInterval{begin: begin, end: end} }
+
+	tests := []struct {
+		name  string
+		input []UIDInterval
+		want  []UIDInterval
+	}{
+		{"empty", nil, nil},
+		{"single value", []UIDInterval{uidIv(5, 5)}, []UIDInterval{uidIv(5, 5)}},
+		{"unsorted", []UIDInterval{uidIv(10, 12), uidIv(1, 3), uidIv(5, 5)}, []UIDInterval{uidIv(1, 3), uidIv(5, 5), uidIv(10, 12)}},
+		{"overlapping", []UIDInterval{uidIv(1, 5), uidIv(3, 8), uidIv(7, 9)}, []UIDInterval{uidIv(1, 9)}},
+		{"contained", []UIDInterval{uidIv(1, 10), uidIv(3, 4)}, []UIDInterval{uidIv(1, 10)}},
+		{"adjacent", []UIDInterval{uidIv(4, 6), uidIv(1, 3), uidIv(7, 7)}, []UIDInterval{uidIv(1, 7)}},
+		{"gap of one", []UIDInterval{uidIv(1, 3), uidIv(5, 6)}, []UIDInterval{uidIv(1, 3), uidIv(5, 6)}},
+		{"max value", []UIDInterval{uidIv(math.MaxUint32, math.MaxUint32), uidIv(1, math.MaxUint32)}, []UIDInterval{uidIv(1, math.MaxUint32)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := slices.Clone(tt.input)
+
+			require.Equal(t, tt.want, normalizeUIDIntervals(tt.input))
+			require.Equal(t, input, tt.input, "input must not be modified")
+		})
+	}
+}
+
+func TestNormalizeSeqIntervals(t *testing.T) {
+	seqIv := func(begin, end imap.SeqID) SeqInterval { return SeqInterval{begin: begin, end: end} }
+
+	require.Nil(t, normalizeSeqIntervals(nil))
+	require.Equal(t, []SeqInterval{seqIv(2, 2)}, normalizeSeqIntervals([]SeqInterval{seqIv(2, 2)}))
+	require.Equal(t,
+		[]SeqInterval{seqIv(1, 6), seqIv(9, 9)},
+		normalizeSeqIntervals([]SeqInterval{seqIv(9, 9), seqIv(4, 6), seqIv(1, 3), seqIv(2, 5)}),
+	)
+}
+
+func TestIntervalsContain(t *testing.T) {
+	uids := normalizeUIDIntervals([]UIDInterval{{begin: 20, end: 25}, {begin: 1, end: 3}, {begin: 10, end: 10}, {begin: 2, end: 4}})
+
+	for uid := imap.UID(0); uid < 30; uid++ {
+		want := (uid >= 1 && uid <= 4) || uid == 10 || (uid >= 20 && uid <= 25)
+		require.Equal(t, want, uidIntervalsContain(uids, uid), "uid %v", uid)
+	}
+
+	require.False(t, uidIntervalsContain(nil, 1))
+
+	seqs := normalizeSeqIntervals([]SeqInterval{{begin: 5, end: 7}, {begin: 1, end: 1}})
+
+	for seq := imap.SeqID(0); seq < 10; seq++ {
+		want := seq == 1 || (seq >= 5 && seq <= 7)
+		require.Equal(t, want, seqIntervalsContain(seqs, seq), "seq %v", seq)
+	}
+}
+
+func TestNormalizedResolvedUIDIntervals(t *testing.T) {
+	msg := newMsgList(8)
+
+	for i := 1; i <= 5; i++ {
+		require.NoError(t, msg.insert(messageIDPair(imap.NewInternalMessageID(), "x"), imap.UID(i*10), imap.NewFlagSet()))
+	}
+
+	// 40:20 (reversed), 50:* (asterisk resolves to the last UID), 10 (single value), *:30 (asterisk first).
+	intervals, err := msg.resolveUIDInterval([]command.SeqRange{
+		{Begin: 40, End: 20},
+		{Begin: 50, End: command.SeqNumValueAsterisk},
+		{Begin: 10, End: 10},
+		{Begin: command.SeqNumValueAsterisk, End: 30},
+	})
+	require.NoError(t, err)
+
+	normalized := normalizeUIDIntervals(intervals)
+	require.Equal(t, []UIDInterval{{begin: 10, end: 10}, {begin: 20, end: 50}}, normalized)
+
+	for _, uid := range []imap.UID{10, 20, 30, 40, 50} {
+		require.True(t, uidIntervalsContain(normalized, uid))
+	}
+
+	require.False(t, uidIntervalsContain(normalized, 15))
+	require.False(t, uidIntervalsContain(normalized, 51))
 }
