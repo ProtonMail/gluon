@@ -46,6 +46,15 @@ func IsSilent(ctx context.Context) bool {
 	return ctx.Value(handleSilentKey) != nil
 }
 
+// WithoutCommandFlags returns a context that is not marked as handling a UID, a silent STORE or a CLOSE command, even if
+// the parent is. This is the context state updates from other sessions are applied with.
+func WithoutCommandFlags(parent context.Context) context.Context {
+	ctx := context.WithValue(parent, handleUIDKey, nil)
+	ctx = context.WithValue(ctx, handleCloseKey, nil)
+
+	return context.WithValue(ctx, handleSilentKey, nil)
+}
+
 type disableParallelismCtxType struct{}
 
 var disableParallelismCtxKey disableParallelismCtxType

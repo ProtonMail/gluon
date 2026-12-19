@@ -17,7 +17,26 @@ import (
 
 type writeOps struct {
 	readOps
-	qw utils.QueryWrapper
+	qw    utils.QueryWrapper
+	hooks *commitHooks
+}
+
+// commitHooks collects the functions that are called after the transaction was committed.
+type commitHooks struct {
+	fns []func()
+}
+
+func (h *commitHooks) run() {
+	fns := h.fns
+	h.fns = nil
+
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+func (w writeOps) AfterCommit(fn func()) {
+	w.hooks.fns = append(w.hooks.fns, fn)
 }
 
 func (w writeOps) CreateMailbox(

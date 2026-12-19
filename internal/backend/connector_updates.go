@@ -880,52 +880,41 @@ func (user *user) applyUIDValidityBumped(ctx context.Context, update *imap.UIDVa
 			}
 		}
 
+		user.queueStateUpdateAfterCommit(tx, state.NoStateID, state.NewUIDValidityBumpedStateUpdate())
+
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	user.queueStateUpdate(state.NewUIDValidityBumpedStateUpdate())
-
 	return nil
 }
 
 func userDBWrite(ctx context.Context, user *user, fn func(context.Context, db.Transaction) ([]state.Update, error)) error {
-	var updates []state.Update
+	return user.db.Write(ctx, func(ctx context.Context, tx db.Transaction) error {
+		updates, err := fn(ctx, tx)
+		if err != nil {
+			return err
+		}
 
-	if err := user.db.Write(ctx, func(ctx context.Context, tx db.Transaction) error {
-		up, err := fn(ctx, tx)
-		updates = up
-		return err
-	}); err != nil {
-		return err
-	}
+		user.queueStateUpdateAfterCommit(tx, state.NoStateID, updates...)
 
-	if len(updates) != 0 {
-		user.queueStateUpdate(updates...)
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // nolint: unused
 func userDBWriteResult[T any](ctx context.Context, user *user, fn func(context.Context, db.Transaction) ([]state.Update, T, error)) (T, error) {
-	var updates []state.Update
+	return db.ClientWriteType(ctx, user.db, func(ctx context.Context, tx db.Transaction) (T, error) {
+		updates, val, err := fn(ctx, tx)
+		if err != nil {
+			var t T
 
-	result, err := db.ClientWriteType(ctx, user.db, func(ctx context.Context, tx db.Transaction) (T, error) {
-		up, val, err := fn(ctx, tx)
-		updates = up
-		return val, err
+			return t, err
+		}
+
+		user.queueStateUpdateAfterCommit(tx, state.NoStateID, updates...)
+
+		return val, nil
 	})
-	if err != nil {
-		var t T
-		return t, err
-	}
-
-	// need to create a separate transaction for the state updates so that import changes get written first.
-	if len(updates) != 0 {
-		user.queueStateUpdate(updates...)
-	}
-
-	return result, nil
 }

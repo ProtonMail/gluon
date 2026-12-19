@@ -42,37 +42,8 @@ func (s *StateUserInterfaceImpl) GetStore() *store.WriteControlledStore {
 	return s.u.store
 }
 
-func (s *StateUserInterfaceImpl) QueueOrApplyStateUpdate(ctx context.Context, tx db.Transaction, updates ...state.Update) error {
-	// If we detect a state id in the context, it means this function call is a result of a User interaction.
-	// When that happens the update needs to be applied to the state matching the state ID immediately. If no such
-	// stateID exists or the context information is not present, all updates are queued for later execution.
-	stateID, ok := state.GetStateIDFromContext(ctx)
-	if !ok {
-		return s.u.forState(func(state *state.State) error {
-			state.QueueUpdates(updates...)
-			return nil
-		})
-	} else {
-		return s.u.forState(func(state *state.State) error {
-			if state.StateID != stateID {
-				state.QueueUpdates(updates...)
-
-				return nil
-			} else {
-				for _, update := range updates {
-					if !update.Filter(state) {
-						continue
-					}
-
-					if err := update.Apply(ctx, tx, state); err != nil {
-						return err
-					}
-				}
-
-				return nil
-			}
-		})
-	}
+func (s *StateUserInterfaceImpl) QueueStateUpdatesAfterCommit(tx db.Transaction, except state.StateID, updates ...state.Update) {
+	s.u.queueStateUpdateAfterCommit(tx, except, updates...)
 }
 
 func (s *StateUserInterfaceImpl) ReleaseState(ctx context.Context, st *state.State) error {

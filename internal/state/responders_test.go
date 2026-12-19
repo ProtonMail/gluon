@@ -3,10 +3,13 @@ package state
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/ProtonMail/gluon/async"
 	"github.com/ProtonMail/gluon/db"
 	"github.com/ProtonMail/gluon/imap"
 	"github.com/ProtonMail/gluon/internal/response"
+	"github.com/ProtonMail/gluon/limits"
 	"github.com/stretchr/testify/require"
 )
 
@@ -151,7 +154,7 @@ func TestPopRespondersHoldsBackAfterExpunge(t *testing.T) {
 		require.IsType(t, &expunge{}, state.res[0])
 	})
 
-	t.Run("with CONDSTORE all following responders are held back", func(t *testing.T) {
+	t.Run("with CONDSTORE responders with a higher mod-sequence are held back", func(t *testing.T) {
 		state := &State{res: newResponders()}
 		state.EnableCondStore()
 
@@ -165,6 +168,29 @@ func TestPopRespondersHoldsBackAfterExpunge(t *testing.T) {
 		require.IsType(t, &expunge{}, state.res[0])
 		require.IsType(t, &fetch{}, state.res[1])
 		require.IsType(t, &targetedExists{}, state.res[2])
+	})
+
+	t.Run("with CONDSTORE responders with a lower mod-sequence are not held back", func(t *testing.T) {
+		// The change with the lower mod-sequence comes after the expunge in the list.
+		state := &State{res: []Responder{
+			NewExpunge(expungeID, 5),
+			NewFetch(imap.NewInternalMessageID(), imap.NewFlagSet(), false, false, false, FetchFlagOpAdd, 3),
+			NewFetch(imap.NewInternalMessageID(), imap.NewFlagSet(), false, false, false, FetchFlagOpAdd, 6),
+			NewFetch(imap.NewInternalMessageID(), imap.NewFlagSet(), false, false, false, FetchFlagOpAdd, 0),
+			NewFetch(imap.NewInternalMessageID(), imap.NewFlagSet(), false, false, false, FetchFlagOpAdd, 5),
+		}}
+		state.EnableCondStore()
+
+		popped := state.popResponders(false)
+
+		require.Len(t, popped, 3)
+		require.Equal(t, imap.ModSeq(3), popped[0].(*fetch).modSeq)
+		require.Equal(t, imap.ModSeq(0), popped[1].(*fetch).modSeq)
+		require.Equal(t, imap.ModSeq(5), popped[2].(*fetch).modSeq)
+
+		require.Len(t, state.res, 2)
+		require.IsType(t, &expunge{}, state.res[0])
+		require.Equal(t, imap.ModSeq(6), state.res[1].(*fetch).modSeq)
 	})
 
 	t.Run("expunges are permitted", func(t *testing.T) {
@@ -200,4 +226,61 @@ func TestFlagModSeqs(t *testing.T) {
 	require.Zero(t, modSeqs.get(mbox2, second))
 	require.Zero(t, modSeqs.get(imap.InternalMailboxID(3), first))
 	require.Zero(t, modSeqs.get(mbox1, imap.NewInternalMessageID()))
+}
+
+// queueRecorder is an update that records the order in which the states see it.
+type queueRecorder struct {
+	id   int
+	seen *[]int
+}
+
+func (u *queueRecorder) Filter(*State) bool {
+	*u.seen = append(*u.seen, u.id)
+
+	return false
+}
+
+func (u *queueRecorder) Apply(context.Context, db.Transaction, *State) error {
+	return nil
+}
+
+func (u *queueRecorder) String() string {
+	return "queueRecorder"
+}
+
+func TestApplyQueuedUpdates(t *testing.T) {
+	state := NewState(nil, "/", limits.DefaultLimits(), async.NoopPanicHandler{})
+
+	var seen []int
+
+	state.QueueUpdates(&queueRecorder{id: 1, seen: &seen}, &queueRecorder{id: 2, seen: &seen})
+
+	require.NoError(t, state.ApplyQueuedUpdates(context.Background()))
+	require.Equal(t, []int{1, 2}, seen)
+
+	// Nothing is left in the queue, the barrier is not seen by anyone else.
+	state.QueueUpdates(&queueRecorder{id: 3, seen: &seen})
+
+	require.NoError(t, state.ApplyQueuedUpdates(context.Background()))
+	require.Equal(t, []int{1, 2, 3}, seen)
+
+	select {
+	case update := <-state.GetStateUpdatesCh():
+		t.Fatalf("unexpected update: %v", update)
+
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// A closed queue is not waited for.
+	state.closeUpdateQueue()
+
+	require.NoError(t, state.ApplyQueuedUpdates(context.Background()))
+
+	// A canceled context stops the call.
+	other := NewState(nil, "/", limits.DefaultLimits(), async.NoopPanicHandler{})
+	ctx, cancel := context.WithCancel(context.Background())
+
+	cancel()
+
+	require.ErrorIs(t, other.ApplyQueuedUpdates(ctx), context.Canceled)
 }

@@ -21,6 +21,24 @@ type Update interface {
 	String() string
 }
 
+// barrierUpdate marks a position in the update queue of a state. It does not change anything. The struct is not empty
+// on purpose: pointers to distinct zero-size values may be equal, but barriers are told apart by their address.
+type barrierUpdate struct {
+	_ byte
+}
+
+func (*barrierUpdate) Filter(*State) bool {
+	return false
+}
+
+func (*barrierUpdate) Apply(context.Context, db.Transaction, *State) error {
+	return nil
+}
+
+func (*barrierUpdate) String() string {
+	return "BarrierUpdate"
+}
+
 // flagModSeqs collects the mod-sequences the database assigned while applying a flag change, per mailbox and message.
 // Global flags are shared by all mailboxes that contain the message while the \Deleted flag only belongs to a single
 // mailbox. A message that the database did not bump in a mailbox has no entry there, for instance because it was

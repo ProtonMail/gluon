@@ -255,6 +255,14 @@ func (s *Session) serve(ctx context.Context) error {
 				s.errorCount = 0
 			}
 
+			// The select above chooses randomly between a ready command and a ready update. Apply the updates that are
+			// already queued so that the command sees everything that was committed before it was received.
+			if s.state != nil {
+				if err := s.state.ApplyQueuedUpdates(ctx); err != nil {
+					s.log.WithError(err).Error("Failed to apply queued state updates")
+				}
+			}
+
 			// Before proceeding with command execution, check whether we still have a valid state.
 			// State can become invalid at any time, e.g.: deletion of a selected mailbox by another client.
 			if s.state != nil && !s.state.IsValid() {

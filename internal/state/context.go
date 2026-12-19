@@ -26,3 +26,8 @@ func GetStateIDFromContext(ctx context.Context) (StateID, bool) {
 
 	return stateID, ok
 }
+
+// withoutStateContext removes the ID of the state from the context.
+func withoutStateContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stateContextKey, nil)
+}

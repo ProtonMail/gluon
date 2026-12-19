@@ -507,6 +507,10 @@ func (w WriteTracer) RemoveDeletedSubscriptionWithName(ctx context.Context, mbox
 	return w.TX.RemoveDeletedSubscriptionWithName(ctx, mboxName)
 }
 
+func (w WriteTracer) AfterCommit(fn func()) {
+	w.TX.AfterCommit(fn)
+}
+
 func (w WriteTracer) StoreConnectorSettings(ctx context.Context, settings string) error {
 	w.Entry.Tracef("StoreConnectorSettings")
 

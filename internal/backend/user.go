@@ -264,16 +264,35 @@ func (user *user) pruneExpungedMessages(ctx context.Context) error {
 	})
 }
 
-func (user *user) queueStateUpdate(updates ...state.Update) {
-	if err := user.forState(func(state *state.State) error {
-		if !state.QueueUpdates(updates...) {
-			user.log.Errorf("Failed to push update to state %v", state.StateID)
+// queueStateUpdateExcept queues the updates on all states except the one with the given ID.
+func (user *user) queueStateUpdateExcept(except state.StateID, updates ...state.Update) {
+	if err := user.forState(func(st *state.State) error {
+		if st.StateID == except {
+			return nil
+		}
+
+		if !st.QueueUpdates(updates...) {
+			user.log.Errorf("Failed to push update to state %v", st.StateID)
 		}
 
 		return nil
 	}); err != nil {
 		panic("unexpected, should not happen")
 	}
+}
+
+// queueStateUpdateAfterCommit queues the updates on all states except the one with the given ID once the transaction
+// was committed. This happens while the database is still locked for writing, so the updates of concurrent
+// transactions are queued in the order in which they were committed. The updates are dropped if the transaction does
+// not commit.
+func (user *user) queueStateUpdateAfterCommit(tx db.Transaction, except state.StateID, updates ...state.Update) {
+	if len(updates) == 0 {
+		return
+	}
+
+	tx.AfterCommit(func() {
+		user.queueStateUpdateExcept(except, updates...)
+	})
 }
 
 func (user *user) newState() (*state.State, error) {

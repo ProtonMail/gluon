@@ -53,7 +53,8 @@ func (s *Session) handleStore(ctx context.Context, tag string, cmd *command.Stor
 		return nil, err
 	}
 
-	if err := flush(ctx, mailbox, false, ch); err != nil {
+	// The FETCH response of a UID STORE must not be held back (RFC 7162 section 3.1.3).
+	if err := flush(ctx, mailbox, contexts.IsUID(ctx) && s.state.CondStoreEnabled(), ch); err != nil {
 		return nil, err
 	}
 
