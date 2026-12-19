@@ -99,6 +99,9 @@ type Session struct {
 
 	featureFlagProvider unleash.FeatureFlagValueProvider
 
+	// condStoreAvailable is true if CONDSTORE (RFC 7162) and ENABLE (RFC 5161) are offered to the client.
+	condStoreAvailable bool
+
 	closeOnce sync.Once
 }
 
@@ -123,6 +126,11 @@ func New(
 		caps = append(caps, imap.IDLE)
 	}
 
+	condStoreAvailable := !featureFlagProvider.GetFlagValue(unleash.CapabilityKillSwitchMap[string(imap.CONDSTORE)])
+	if condStoreAvailable {
+		caps = append(caps, imap.CONDSTORE, imap.ENABLE)
+	}
+
 	if !disableIMAPAuthenticate {
 		caps = append(caps, imap.AUTHPLAIN)
 	}
@@ -143,6 +151,7 @@ func New(
 		panicHandler:            panicHandler,
 		log:                     logrus.WithField("pkg", "gluon/session").WithField("session", sessionID),
 		featureFlagProvider:     featureFlagProvider,
+		condStoreAvailable:      condStoreAvailable,
 	}
 }
 

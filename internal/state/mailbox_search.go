@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,7 +24,9 @@ import (
 
 var totalActiveSearchRequests int32
 
-func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder *encoding.Decoder) ([]uint32, error) {
+// Search returns the sequence numbers (or UIDs in a UID context) of the messages matching the search keys, and the
+// highest mod-sequence of the matched messages.
+func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder *encoding.Decoder) ([]uint32, imap.ModSeq, error) {
 	var mapFn func(snapMsgWithSeq) uint32
 
 	if contexts.IsUID(ctx) {
@@ -38,12 +41,13 @@ func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder 
 
 	op, err := buildSearchOpListWithKeys(m, keys, decoder)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	msgCount := m.snap.len()
 
 	result := make([]uint32, msgCount)
+	modSeqs := make([]imap.ModSeq, msgCount)
 
 	activeSearchRequests := atomic.AddInt32(&totalActiveSearchRequests, 1)
 	defer atomic.AddInt32(&totalActiveSearchRequests, -1)
@@ -71,16 +75,22 @@ func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder 
 
 		if matches {
 			result[i] = mapFn(msg)
+			modSeqs[i] = msg.modSeq
 		}
 
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+
+	var highestModSeq imap.ModSeq
+	if len(modSeqs) > 0 {
+		highestModSeq = slices.Max(modSeqs)
 	}
 
 	return utils.Filter(result, func(v uint32) bool {
 		return v != 0
-	}), nil
+	}), highestModSeq, nil
 }
 
 func buildSearchData(ctx context.Context, m *Mailbox, op *buildSearchOpResult, message snapMsgWithSeq) (searchData, error) {
@@ -246,6 +256,9 @@ func buildSearchOp(m *Mailbox, key command.SearchKey, decoder *encoding.Decoder)
 
 	case *command.SearchKeyLarger:
 		return buildSearchOpLarger(key)
+
+	case *command.SearchKeyModSeq:
+		return buildSearchOpModSeq(key)
 
 	case *command.SearchKeyNew:
 		return buildSearchOpNew()
@@ -559,6 +572,16 @@ func buildSearchOpOr(m *Mailbox, key *command.SearchKeyOr, decoder *encoding.Dec
 func buildSearchOpRecent() (*buildSearchOpResult, error) {
 	op := func(s *searchData) (bool, error) {
 		return s.message.flags.ContainsUnchecked(imap.FlagRecentLowerCase), nil
+	}
+
+	return newBuildSearchOpResult(op), nil
+}
+
+// buildSearchOpModSeq matches messages whose mod-sequence is at least the given value (RFC 7162 section 3.1.5). Gluon
+// keeps a single mod-sequence per message, so the optional metadata entry name and type are ignored.
+func buildSearchOpModSeq(key *command.SearchKeyModSeq) (*buildSearchOpResult, error) {
+	op := func(s *searchData) (bool, error) {
+		return s.message.modSeq >= key.Value, nil
 	}
 
 	return newBuildSearchOpResult(op), nil

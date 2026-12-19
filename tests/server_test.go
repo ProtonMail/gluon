@@ -17,6 +17,7 @@ import (
 	"github.com/ProtonMail/gluon/imap"
 	"github.com/ProtonMail/gluon/internal/db_impl"
 	"github.com/ProtonMail/gluon/internal/hash"
+	"github.com/ProtonMail/gluon/internal/unleash"
 	"github.com/ProtonMail/gluon/limits"
 	"github.com/ProtonMail/gluon/logging"
 	"github.com/ProtonMail/gluon/reporter"
@@ -80,6 +81,7 @@ type serverOptions struct {
 	reporter                reporter.Reporter
 	uidValidityGenerator    imap.UIDValidityGenerator
 	database                db.ClientInterface
+	featureFlagProvider     unleash.FeatureFlagValueProvider
 }
 
 func (s *serverOptions) defaultUsername() string {
@@ -190,6 +192,14 @@ func (w withDatabaseOption) apply(options *serverOptions) {
 	options.database = w.database
 }
 
+type featureFlagProviderOption struct {
+	provider unleash.FeatureFlagValueProvider
+}
+
+func (f featureFlagProviderOption) apply(options *serverOptions) {
+	options.featureFlagProvider = f.provider
+}
+
 type disableIMAPAuthenticateOption struct{}
 
 func (disableIMAPAuthenticateOption) apply(options *serverOptions) {
@@ -246,6 +256,10 @@ func withDatabaseDir(dir string) serverOption {
 
 func withDatabase(ci db.ClientInterface) serverOption {
 	return &withDatabaseOption{database: ci}
+}
+
+func withFeatureFlagProvider(provider unleash.FeatureFlagValueProvider) serverOption {
+	return &featureFlagProviderOption{provider: provider}
 }
 
 func withDisableIMAPAuthenticate() serverOption {
@@ -320,6 +334,10 @@ func runServer(tb testing.TB, options *serverOptions, tests func(session *testSe
 
 	if options.disableParallelism {
 		gluonOptions = append(gluonOptions, gluon.WithDisableParallelism())
+	}
+
+	if options.featureFlagProvider != nil {
+		gluonOptions = append(gluonOptions, gluon.WithFeatureFlagProvider(options.featureFlagProvider))
 	}
 
 	if options.reporter != nil {

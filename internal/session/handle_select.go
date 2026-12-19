@@ -15,6 +15,10 @@ func (s *Session) handleSelect(ctx context.Context, tag string, cmd *command.Sel
 	profiling.Start(ctx, profiling.CmdTypeSelect)
 	defer profiling.Stop(ctx, profiling.CmdTypeSelect)
 
+	if err := s.checkSelectParams(tag, cmd.CondStore, cmd.QResync != nil); err != nil {
+		return err
+	}
+
 	nameUTF8, err := s.decodeMailboxName(cmd.Mailbox)
 	if err != nil {
 		return err
@@ -36,6 +40,11 @@ func (s *Session) handleSelect(ctx context.Context, tag string, cmd *command.Sel
 			return err
 		}
 
+		// A server that offers CONDSTORE has to tell the client that the previous mailbox was closed (RFC 7162 section 3.2.11).
+		if mailbox.ClosedPrevious() && s.condStoreAvailable {
+			ch <- response.Ok().WithItems(response.ItemClosed()).WithMessage("Previous mailbox closed")
+		}
+
 		ch <- response.Flags().WithFlags(flags)
 		ch <- response.Exists().WithCount(imap.SeqID(uint32(mailbox.Count())))
 		ch <- response.Recent().WithCount(uint32(mailbox.GetMessagesWithFlagCount(imap.FlagRecent)))
@@ -45,6 +54,15 @@ func (s *Session) handleSelect(ctx context.Context, tag string, cmd *command.Sel
 
 		if unseen, ok := mailbox.GetFirstMessageWithoutFlag(imap.FlagSeen); ok {
 			ch <- response.Ok().WithItems(response.ItemUnseen(uint32(unseen.Seq))).WithMessage("Unseen messages")
+		}
+
+		if s.state.CondStoreEnabled() {
+			highestModSeq, err := mailbox.HighestModSeq(ctx)
+			if err != nil {
+				return err
+			}
+
+			ch <- response.Ok().WithItems(highestModSeqItem(highestModSeq)).WithMessage("Highest")
 		}
 
 		return nil

@@ -431,26 +431,133 @@ func (m *Mailbox) Move(ctx context.Context, seq []command.SeqRange, name string)
 	return res, nil
 }
 
-func (m *Mailbox) Store(ctx context.Context, seqSet []command.SeqRange, action command.StoreAction, flags imap.FlagSet) error {
+// StoreRejection describes a message that a conditional STORE did not modify because it changed since the given
+// mod-sequence.
+type StoreRejection struct {
+	ID  imap.InternalMessageID
+	Seq imap.SeqID
+	UID imap.UID
+
+	// ModSeq is the current mod-sequence of the message in the database.
+	ModSeq imap.ModSeq
+}
+
+// Store changes the flags of the messages represented by the given sequence set. If unchangedSince is not nil, only
+// messages whose mod-sequence is not greater than the given value are modified, the others are returned (RFC 7162
+// section 3.1.3).
+func (m *Mailbox) Store(
+	ctx context.Context,
+	seqSet []command.SeqRange,
+	action command.StoreAction,
+	flags imap.FlagSet,
+	unchangedSince *imap.ModSeq,
+) ([]StoreRejection, error) {
 	messages, err := m.snap.getMessagesInRange(ctx, seqSet)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return stateDBWrite(ctx, m.state, func(ctx context.Context, tx db.Transaction) ([]Update, error) {
+	var rejected []StoreRejection
+
+	if err := stateDBWrite(ctx, m.state, func(ctx context.Context, tx db.Transaction) ([]Update, error) {
+		rejected = nil
+
+		toStore := messages
+
+		if unchangedSince != nil {
+			var err error
+
+			toStore, rejected, err = m.filterUnchangedSince(ctx, tx, messages, *unchangedSince)
+			if err != nil {
+				return nil, err
+			}
+
+			if len(toStore) == 0 {
+				return nil, nil
+			}
+		}
+
 		switch action {
 		case command.StoreActionAddFlags:
-			return m.state.actionAddMessageFlags(ctx, tx, messages, flags)
+			return m.state.actionAddMessageFlags(ctx, tx, toStore, flags)
 
 		case command.StoreActionRemFlags:
-			return m.state.actionRemoveMessageFlags(ctx, tx, messages, flags)
+			return m.state.actionRemoveMessageFlags(ctx, tx, toStore, flags)
 
 		case command.StoreActionSetFlags:
-			return m.state.actionSetMessageFlags(ctx, tx, messages, flags)
+			return m.state.actionSetMessageFlags(ctx, tx, toStore, flags)
 		}
 
 		return nil, fmt.Errorf("unknown flag action")
-	})
+	}); err != nil {
+		return nil, err
+	}
+
+	return rejected, nil
+}
+
+// filterUnchangedSince splits the messages into those that did not change since the given mod-sequence and those that
+// did. Mod-sequences start at 1, so all messages are rejected for an unchangedSince of 0.
+func (m *Mailbox) filterUnchangedSince(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	unchangedSince imap.ModSeq,
+) ([]snapMsgWithSeq, []StoreRejection, error) {
+	modSeqs, err := tx.GetMailboxMessagesModSeq(ctx, m.snap.mboxID.InternalID, xslices.Map(messages, func(msg snapMsgWithSeq) imap.InternalMessageID {
+		return msg.ID.InternalID
+	}))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var (
+		unchanged []snapMsgWithSeq
+		rejected  []StoreRejection
+	)
+
+	for _, msg := range messages {
+		modSeq := modSeqs[msg.ID.InternalID]
+
+		if unchangedSince == 0 || modSeq > unchangedSince {
+			rejected = append(rejected, StoreRejection{
+				ID:     msg.ID.InternalID,
+				Seq:    msg.Seq,
+				UID:    msg.UID,
+				ModSeq: modSeq,
+			})
+		} else {
+			unchanged = append(unchanged, msg)
+		}
+	}
+
+	return unchanged, rejected, nil
+}
+
+// RejectionResponses creates the untagged FETCH responses telling the client about the current state of the messages a
+// conditional STORE did not modify. Messages that have been expunged in the meantime are skipped. The FLAGS are left out
+// for silent stores, as the client did not ask for them.
+func (m *Mailbox) RejectionResponses(rejected []StoreRejection, silent bool) []response.Response {
+	var responses []response.Response
+
+	for _, rejection := range rejected {
+		msg, ok := m.snap.messages.get(rejection.ID)
+		if !ok {
+			continue
+		}
+
+		items := []response.Item{response.ItemUID(msg.UID)}
+
+		if !silent {
+			items = append(items, response.ItemFlags(msg.flags))
+		}
+
+		items = append(items, response.ItemModSeq(max(msg.modSeq, rejection.ModSeq)))
+
+		responses = append(responses, response.Fetch(msg.Seq).WithItems(items...))
+	}
+
+	return responses
 }
 
 func (m *Mailbox) Expunge(ctx context.Context, seq []command.SeqRange) error {

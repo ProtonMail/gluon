@@ -49,6 +49,7 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 		needsDBMessage bool
 		needsLiteral   bool
 		wantUID        bool
+		wantModSeq     bool
 		setSeen        bool
 		isBodyFetch    bool
 	)
@@ -74,6 +75,10 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 			wantUID = true
 
 			operations = append(operations, fetchUID)
+		case *command.FetchAttributeModSeq:
+			wantModSeq = true
+
+			operations = append(operations, fetchModSeq)
 		case *command.FetchAttributeRFC822:
 			setSeen = true
 			needsLiteral = true
@@ -127,6 +132,23 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 			operations = append(operations, op)
 		}
 	}
+
+	// With CHANGEDSINCE, only the messages that changed since the given mod-sequence are returned and the response has
+	// to include their mod-sequence even if the client did not ask for it (RFC 7162 section 3.1.4.1).
+	if cmd.ChangedSince != nil {
+		changedSince := *cmd.ChangedSince
+
+		snapMessages = utils.Filter(snapMessages, func(msg snapMsgWithSeq) bool {
+			return msg.modSeq > changedSince
+		})
+
+		if !wantModSeq {
+			operations = append(operations, fetchModSeq)
+		}
+	}
+
+	// Clients that enabled CONDSTORE expect the UID in each FETCH response (RFC 7162 section 3.2.4).
+	condStore := m.state.CondStoreEnabled()
 
 	const minCountForParallelism = 4
 
@@ -188,7 +210,7 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 			items = append(items, item)
 		}
 
-		if contexts.IsUID(ctx) && !wantUID {
+		if (contexts.IsUID(ctx) || condStore) && !wantUID {
 			items = append(items, response.ItemUID(msg.UID))
 		}
 
@@ -264,6 +286,10 @@ func fetchBody(_ snapMsgWithSeq, message *db.Message, _ *fetchContext) (response
 
 func fetchBodyStructure(_ snapMsgWithSeq, message *db.Message, _ *fetchContext) (response.Item, error) {
 	return response.ItemBodyStructure(message.BodyStructure), nil
+}
+
+func fetchModSeq(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {
+	return response.ItemModSeq(msg.modSeq), nil
 }
 
 func fetchUID(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {

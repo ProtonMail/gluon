@@ -14,6 +14,18 @@ func (s *Session) handleStatus(ctx context.Context, tag string, cmd *command.Sta
 	profiling.Start(ctx, profiling.CmdTypeStatus)
 	defer profiling.Stop(ctx, profiling.CmdTypeStatus)
 
+	for _, att := range cmd.Attributes {
+		if att != command.StatusAttributeHighestModSeq {
+			continue
+		}
+
+		if err := s.enableCondStore(ch); err != nil {
+			return response.Bad(tag).WithError(err)
+		}
+
+		break
+	}
+
 	nameUTF8, err := s.decodeMailboxName(cmd.Mailbox)
 	if err != nil {
 		return err
@@ -51,8 +63,12 @@ func (s *Session) handleStatus(ctx context.Context, tag string, cmd *command.Sta
 				items = append(items, response.ItemUnseen(uint32(mailbox.GetMessagesWithoutFlagCount(imap.FlagSeen))))
 
 			case command.StatusAttributeHighestModSeq:
-				// The attribute is parsed but CONDSTORE is not supported by the session yet.
-				return ErrNotImplemented
+				highestModSeq, err := mailbox.HighestModSeq(ctx)
+				if err != nil {
+					return err
+				}
+
+				items = append(items, highestModSeqItem(highestModSeq))
 			}
 		}
 

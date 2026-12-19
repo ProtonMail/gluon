@@ -73,7 +73,8 @@ func (s *Session) handleCommand(
 		*command.List,
 		*command.LSub,
 		*command.Status,
-		*command.Append:
+		*command.Append,
+		*command.Enable:
 		return s.handleAuthenticatedCommand(ctx, tag, cmd, ch)
 	case
 		*command.Check,
@@ -198,6 +199,10 @@ func (s *Session) handleAuthenticatedCommand(
 	case *command.Append:
 		// 6.3.11. APPEND Command
 		return s.handleAppend(ctx, tag, cmd, ch)
+
+	case *command.Enable:
+		// RFC5161 ENABLE Extension
+		return s.handleEnable(ctx, tag, cmd, ch)
 
 	default:
 		return fmt.Errorf("bad command")

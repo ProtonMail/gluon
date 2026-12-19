@@ -21,6 +21,16 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 		defer profiling.Stop(ctx, profiling.CmdTypeFetch)
 	}
 
+	if cmd.Vanished {
+		return response.Bad(tag).WithError(ErrQResyncNotEnabled), nil
+	}
+
+	if fetchEnablesCondStore(cmd) {
+		if err := s.enableCondStore(ch); err != nil {
+			return response.Bad(tag).WithError(err), nil
+		}
+	}
+
 	if err := mailbox.Fetch(ctx, cmd, ch); errors.Is(err, state.ErrNoSuchMessage) {
 		return response.Bad(tag).WithError(err), nil
 	} else if err != nil {
@@ -44,4 +54,19 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 	return response.Ok(tag).
 		WithItems(items...).
 		WithMessage(okMessage(ctx)), nil
+}
+
+// fetchEnablesCondStore reports whether the FETCH command enables CONDSTORE (RFC 7162 section 3.1).
+func fetchEnablesCondStore(cmd *command.Fetch) bool {
+	if cmd.ChangedSince != nil {
+		return true
+	}
+
+	for _, attribute := range cmd.Attributes {
+		if _, ok := attribute.(*command.FetchAttributeModSeq); ok {
+			return true
+		}
+	}
+
+	return false
 }
