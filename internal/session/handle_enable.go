@@ -11,7 +11,7 @@ import (
 
 // handleEnable handles the ENABLE command (RFC 5161). Capabilities that are unknown or cannot be enabled are ignored
 // and the response only lists the capabilities this command enabled.
-func (s *Session) handleEnable(_ context.Context, tag string, cmd *command.Enable, ch chan response.Response) error {
+func (s *Session) handleEnable(ctx context.Context, tag string, cmd *command.Enable, ch chan response.Response) error {
 	// ENABLE is offered together with CONDSTORE only.
 	if !s.condStoreAvailable {
 		return response.Bad(tag).WithError(ErrEnableUnavailable)
@@ -32,7 +32,7 @@ func (s *Session) handleEnable(_ context.Context, tag string, cmd *command.Enabl
 		requested[imap.Capability(strings.ToUpper(name))] = struct{}{}
 	}
 
-	if _, ok := requested[imap.QRESYNC]; ok && s.qresyncAvailable {
+	if _, ok := requested[imap.QRESYNC]; ok {
 		if s.state.EnableCondStore() {
 			condStoreNew = true
 		}
@@ -53,7 +53,9 @@ func (s *Session) handleEnable(_ context.Context, tag string, cmd *command.Enabl
 	}
 
 	if condStoreNew {
-		sendSelectedHighestModSeq(s, ch)
+		if err := sendSelectedHighestModSeq(ctx, s, ch, true); err != nil {
+			return err
+		}
 	}
 
 	ch <- response.Enabled(enabled...)

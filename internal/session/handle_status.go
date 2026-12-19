@@ -19,7 +19,7 @@ func (s *Session) handleStatus(ctx context.Context, tag string, cmd *command.Sta
 			continue
 		}
 
-		if err := s.enableCondStore(ch); err != nil {
+		if err := s.enableCondStore(ctx, ch, true); err != nil {
 			return response.Bad(tag).WithError(err)
 		}
 

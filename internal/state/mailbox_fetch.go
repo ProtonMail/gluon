@@ -55,6 +55,9 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 
 	operations := make([]func(snapMsgWithSeq, *db.Message, *fetchContext) (response.Item, error), 0, len(cmd.Attributes))
 
+	// The limit for the mod-sequences is determined once for the whole command.
+	fetchModSeq := m.newFetchModSeq()
+
 	var (
 		// needsDBMessage is set by every attribute that cannot be served from the in-memory snapshot (i.e. anything but
 		// flags and UID).
@@ -306,8 +309,18 @@ func fetchBodyStructure(_ snapMsgWithSeq, message *db.Message, _ *fetchContext) 
 	return response.ItemBodyStructure(message.BodyStructure), nil
 }
 
-func fetchModSeq(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {
-	return response.ItemModSeq(msg.modSeq), nil
+// newFetchModSeq creates the operation that reports the mod-sequence of the message. The mod-sequence is capped at the
+// limit while an expunge is held back, as a client that records a higher one would skip the expunge.
+func (m *Mailbox) newFetchModSeq() func(snapMsgWithSeq, *db.Message, *fetchContext) (response.Item, error) {
+	limit, capped := m.state.heldBackModSeqLimit()
+
+	return func(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {
+		if capped {
+			return response.ItemModSeq(min(msg.modSeq, limit)), nil
+		}
+
+		return response.ItemModSeq(msg.modSeq), nil
+	}
 }
 
 func fetchUID(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {

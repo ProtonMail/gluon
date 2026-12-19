@@ -37,7 +37,7 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 	}
 
 	if fetchEnablesCondStore(cmd) {
-		if err := s.enableCondStore(ch); err != nil {
+		if err := s.enableCondStore(ctx, ch, contexts.IsUID(ctx)); err != nil {
 			return response.Bad(tag).WithError(err), nil
 		}
 	}

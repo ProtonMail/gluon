@@ -46,6 +46,10 @@ func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder 
 
 	msgCount := m.snap.len()
 
+	// While an expunge is held back, the mod-sequences are reported at most as high as the first one of them. The limit
+	// is determined once for the whole command.
+	limit, capped := m.state.heldBackModSeqLimit()
+
 	result := make([]uint32, msgCount)
 	modSeqs := make([]imap.ModSeq, msgCount)
 
@@ -76,6 +80,9 @@ func (m *Mailbox) Search(ctx context.Context, keys []command.SearchKey, decoder 
 		if matches {
 			result[i] = mapFn(msg)
 			modSeqs[i] = msg.modSeq
+			if capped {
+				modSeqs[i] = min(msg.modSeq, limit)
+			}
 		}
 
 		return nil

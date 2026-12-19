@@ -659,14 +659,44 @@ func (state *State) QResyncEnabled() bool {
 	return state.qresync.Load()
 }
 
-// SelectedHighestModSeq returns the highest mod-sequence of the selected mailbox that the client has been told about.
-// The second return value is false if no mailbox is selected.
+// SelectedHighestModSeq returns the highest mod-sequence of the selected mailbox that the client has been told about,
+// without the changes at and after the first expunge that is held back. The client would never learn about the expunge
+// if it resynchronized from a higher value (RFC 7162 section 3.2). The second return value is false if no mailbox is
+// selected.
 func (state *State) SelectedHighestModSeq() (imap.ModSeq, bool) {
 	if state.snap == nil {
 		return 0, false
 	}
 
-	return state.snap.highestModSeq, true
+	highest := state.snap.highestModSeq
+
+	if limit, ok := state.heldBackModSeqLimit(); ok {
+		highest = min(highest, limit)
+	}
+
+	return highest, true
+}
+
+// heldBackModSeqLimit returns the highest mod-sequence that may be reported to the client while an expunge is held
+// back, which is the one below the first held back expunge. The second return value is false if no expunge is held
+// back. Reporting a higher mod-sequence, e.g. for a message in a FETCH response, could make the client skip the expunge
+// when it resynchronizes (RFC 7162 section 3.2). Under-reporting is safe, the client sees the change again later.
+func (state *State) heldBackModSeqLimit() (imap.ModSeq, bool) {
+	var (
+		limit imap.ModSeq
+		found bool
+	)
+
+	for _, res := range state.res {
+		if exp, ok := res.(*expunge); ok && exp.modSeq > 1 {
+			if !found || exp.modSeq-1 < limit {
+				limit = exp.modSeq - 1
+				found = true
+			}
+		}
+	}
+
+	return limit, found
 }
 
 func (state *State) SetConnMetadataKeyValue(key string, value any) {
@@ -1018,7 +1048,7 @@ func (state *State) popResponders(permitExpunge bool) []Responder {
 		} else if _, ok := res.(*targetedExists); ok && skipIDs.Contains(res.getMessageID()) {
 			rem = append(rem, res)
 			skipIDs.Remove(res.getMessageID())
-		} else if holdBackFrom != 0 && responderModSeq(res) > holdBackFrom {
+		} else if holdBackFrom != 0 && responderModSeq(res) >= holdBackFrom {
 			rem = append(rem, res)
 		} else {
 			pop = append(pop, res)

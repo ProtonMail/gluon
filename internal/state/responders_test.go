@@ -170,7 +170,7 @@ func TestPopRespondersHoldsBackAfterExpunge(t *testing.T) {
 		require.IsType(t, &targetedExists{}, state.res[2])
 	})
 
-	t.Run("with CONDSTORE responders with a lower mod-sequence are not held back", func(t *testing.T) {
+	t.Run("with CONDSTORE responders with a lower mod-sequence are not held back, the same one is", func(t *testing.T) {
 		// The change with the lower mod-sequence comes after the expunge in the list.
 		state := &State{res: []Responder{
 			NewExpunge(expungeID, 5),
@@ -183,14 +183,15 @@ func TestPopRespondersHoldsBackAfterExpunge(t *testing.T) {
 
 		popped := state.popResponders(false)
 
-		require.Len(t, popped, 3)
+		// A client that records the mod-sequence of the expunge would not ask for it again.
+		require.Len(t, popped, 2)
 		require.Equal(t, imap.ModSeq(3), popped[0].(*fetch).modSeq)
 		require.Equal(t, imap.ModSeq(0), popped[1].(*fetch).modSeq)
-		require.Equal(t, imap.ModSeq(5), popped[2].(*fetch).modSeq)
 
-		require.Len(t, state.res, 2)
+		require.Len(t, state.res, 3)
 		require.IsType(t, &expunge{}, state.res[0])
 		require.Equal(t, imap.ModSeq(6), state.res[1].(*fetch).modSeq)
+		require.Equal(t, imap.ModSeq(5), state.res[2].(*fetch).modSeq)
 	})
 
 	t.Run("expunges are permitted", func(t *testing.T) {
@@ -283,4 +284,21 @@ func TestApplyQueuedUpdates(t *testing.T) {
 	cancel()
 
 	require.ErrorIs(t, other.ApplyQueuedUpdates(ctx), context.Canceled)
+}
+
+func TestHeldBackModSeqLimit(t *testing.T) {
+	state := &State{}
+
+	_, ok := state.heldBackModSeqLimit()
+	require.False(t, ok)
+
+	state.res = []Responder{
+		NewFetch(imap.NewInternalMessageID(), imap.NewFlagSet(), false, false, false, FetchFlagOpAdd, 3),
+		NewExpunge(imap.NewInternalMessageID(), 9),
+		NewExpunge(imap.NewInternalMessageID(), 6),
+	}
+
+	limit, ok := state.heldBackModSeqLimit()
+	require.True(t, ok)
+	require.Equal(t, imap.ModSeq(5), limit)
 }

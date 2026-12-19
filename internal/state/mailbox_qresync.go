@@ -75,13 +75,14 @@ func (m *Mailbox) changedSince(known []command.SeqRange, modSeq imap.ModSeq) []r
 
 // vanishedUIDs returns the sorted UIDs within the given set that were expunged from the mailbox after the given
 // mod-sequence and are not part of the snapshot. If set is nil, all UIDs of the mailbox are considered. An asterisk
-// stands for the highest UID that was ever assigned in the mailbox.
+// stands for the highest UID that the snapshot knows of. UIDs of messages that were added to the mailbox after the
+// snapshot was loaded are not part of the snapshot yet, but they must not be reported as vanished either, the client
+// learns about them with an EXISTS response.
 //
 // The expunged messages are only remembered for a limited time. If the mod-sequence is older than that, all UIDs of
 // the set that are not in the snapshot are reported (RFC 7162 section 3.2.5.2).
 func (m *Mailbox) vanishedUIDs(ctx context.Context, set []command.SeqRange, since imap.ModSeq) ([]imap.UID, error) {
 	var (
-		uidNext  imap.UID
 		expunged []imap.UID
 		complete bool
 	)
@@ -89,16 +90,14 @@ func (m *Mailbox) vanishedUIDs(ctx context.Context, set []command.SeqRange, sinc
 	if err := stateDBRead(ctx, m.state, func(ctx context.Context, client db.ReadOnly) error {
 		var err error
 
-		if uidNext, err = client.GetMailboxUID(ctx, m.id.InternalID); err != nil {
-			return err
-		}
-
 		expunged, complete, err = client.GetMailboxExpungedUIDsSince(ctx, m.id.InternalID, since)
 
 		return err
 	}); err != nil {
 		return nil, err
 	}
+
+	uidNext := m.snap.uidNext
 
 	if uidNext <= 1 {
 		return nil, nil

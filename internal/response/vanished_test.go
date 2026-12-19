@@ -232,6 +232,25 @@ func TestMergeModSeqItems(t *testing.T) {
 				Fetch(1).WithItems(seen, ItemModSeq(6)),
 			},
 		},
+		"mod-sequence without flags is not merged into flags": {
+			given: []Response{
+				Fetch(1).WithItems(ItemFlags(imap.NewFlagSet()), ItemModSeq(5)),
+				Fetch(1).WithItems(ItemUID(1), ItemModSeq(6)),
+			},
+			want: []Response{
+				Fetch(1).WithItems(ItemFlags(imap.NewFlagSet()), ItemModSeq(5)),
+				Fetch(1).WithItems(ItemUID(1), ItemModSeq(6)),
+			},
+		},
+		"flags are merged into a mod-sequence without flags": {
+			given: []Response{
+				Fetch(1).WithItems(ItemModSeq(5)),
+				Fetch(1).WithItems(seen, ItemModSeq(6)),
+			},
+			want: []Response{
+				Fetch(1).WithItems(ItemModSeq(6), seen),
+			},
+		},
 		"different messages": {
 			given: []Response{
 				Fetch(1).WithItems(ItemModSeq(5)),

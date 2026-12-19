@@ -37,7 +37,7 @@ func (s *Session) handleSearch(ctx context.Context, tag string, cmd *command.Sea
 	usesModSeq := searchKeysUseModSeq(cmd.Keys)
 
 	if usesModSeq {
-		if err := s.enableCondStore(ch); err != nil {
+		if err := s.enableCondStore(ctx, ch, false); err != nil {
 			return response.Bad(tag).WithError(err), nil
 		}
 	}

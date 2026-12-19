@@ -38,12 +38,12 @@ func (s *Session) handleStore(ctx context.Context, tag string, cmd *command.Stor
 	}
 
 	if cmd.UnchangedSince != nil {
-		if err := s.enableCondStore(ch); err != nil {
+		if err := s.enableCondStore(ctx, ch, contexts.IsUID(ctx)); err != nil {
 			return response.Bad(tag).WithError(err), nil
 		}
 	}
 
-	rejected, err := mailbox.Store(ctx, cmd.SeqSet, cmd.Action, flags, cmd.UnchangedSince)
+	result, err := mailbox.Store(ctx, cmd.SeqSet, cmd.Action, flags, cmd.UnchangedSince)
 	if errors.Is(err, state.ErrNoSuchMessage) {
 		return response.Bad(tag).WithError(err), nil
 	} else if err != nil {
@@ -60,13 +60,19 @@ func (s *Session) handleStore(ctx context.Context, tag string, cmd *command.Stor
 
 	var items []response.Item
 
-	if len(rejected) > 0 {
-		// The client has to learn about the messages that were not modified (RFC 7162 section 3.1.3).
-		for _, res := range mailbox.RejectionResponses(rejected, cmd.Silent) {
+	// The client has to learn the mod-sequence of the messages that passed the check without being changed (RFC 7162
+	// section 3.1.3). The ones that were changed got their FETCH response from the flush above.
+	for _, res := range mailbox.UnchangedResponses(result.Unchanged, cmd.Silent) {
+		ch <- res
+	}
+
+	if len(result.Rejected) > 0 {
+		// The client has to learn about the messages that were not modified.
+		for _, res := range mailbox.RejectionResponses(result.Rejected, cmd.Silent) {
 			ch <- res
 		}
 
-		items = append(items, modifiedItem(ctx, rejected))
+		items = append(items, modifiedItem(ctx, result.Rejected))
 	} else if mailbox.ExpungeIssued() {
 		items = append(items, response.ItemExpungeIssued())
 	}

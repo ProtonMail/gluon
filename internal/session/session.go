@@ -99,11 +99,10 @@ type Session struct {
 
 	featureFlagProvider unleash.FeatureFlagValueProvider
 
-	// condStoreAvailable is true if CONDSTORE (RFC 7162) and ENABLE (RFC 5161) are offered to the client.
+	// condStoreAvailable is true if CONDSTORE and QRESYNC (RFC 7162) and ENABLE (RFC 5161) are offered to the client.
+	// They are only offered together: clients like Horde_Imap_Client lose expunged messages if CONDSTORE is available
+	// without QRESYNC, as they cannot learn about them from the mod-sequences alone.
 	condStoreAvailable bool
-
-	// qresyncAvailable is true if QRESYNC (RFC 7162) is offered to the client. It requires CONDSTORE.
-	qresyncAvailable bool
 
 	closeOnce sync.Once
 }
@@ -131,12 +130,7 @@ func New(
 
 	condStoreAvailable := !featureFlagProvider.GetFlagValue(unleash.CapabilityKillSwitchMap[string(imap.CONDSTORE)])
 	if condStoreAvailable {
-		caps = append(caps, imap.CONDSTORE, imap.ENABLE)
-	}
-
-	qresyncAvailable := condStoreAvailable && !featureFlagProvider.GetFlagValue(unleash.CapabilityKillSwitchMap[string(imap.QRESYNC)])
-	if qresyncAvailable {
-		caps = append(caps, imap.QRESYNC)
+		caps = append(caps, imap.CONDSTORE, imap.ENABLE, imap.QRESYNC)
 	}
 
 	if !disableIMAPAuthenticate {
@@ -160,7 +154,6 @@ func New(
 		log:                     logrus.WithField("pkg", "gluon/session").WithField("session", sessionID),
 		featureFlagProvider:     featureFlagProvider,
 		condStoreAvailable:      condStoreAvailable,
-		qresyncAvailable:        qresyncAvailable,
 	}
 }
 

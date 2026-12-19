@@ -23,6 +23,10 @@ type snapshot struct {
 
 	// highestModSeq is the highest mod-sequence of the mailbox the client has been told about.
 	highestModSeq imap.ModSeq
+
+	// uidNext is the UID the next message of the mailbox will get as far as the snapshot knows. It is read together
+	// with the messages and raised when a message is appended, so UIDs above it have not been announced to the client.
+	uidNext imap.UID
 }
 
 func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db.Mailbox) (*snapshot, error) {
@@ -36,11 +40,17 @@ func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db
 		return nil, err
 	}
 
+	uidNext, err := client.GetMailboxUID(ctx, mbox.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	snap := &snapshot{
 		mboxID:        db.NewMailboxIDPair(mbox),
 		state:         state,
 		messages:      newMsgList(len(snapshotMessages)),
 		highestModSeq: highestModSeq,
+		uidNext:       uidNext,
 	}
 
 	for _, snapshotMessage := range snapshotMessages {
@@ -349,6 +359,7 @@ func (snap *snapshot) getMessagesWithoutFlagCount(flag string) int {
 
 func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
 	snap.raiseHighestModSeq(modSeq)
+	snap.uidNext = max(snap.uidNext, uid+1)
 
 	return snap.messages.insert(
 		messageID,
@@ -360,6 +371,7 @@ func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, fl
 
 func (snap *snapshot) appendMessageFromOtherState(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
 	snap.raiseHighestModSeq(modSeq)
+	snap.uidNext = max(snap.uidNext, uid+1)
 
 	snap.messages.insertOutOfOrder(
 		messageID,

@@ -660,7 +660,10 @@ func TestCondStoreUnchangedSince(t *testing.T) {
 
 		untagged, tagged = c.readUntilTag("A002")
 		require.Regexp(t, `^A002 OK \[MODIFIED 1:2\]`, tagged)
-		require.Len(t, untagged, 2)
+
+		// Message 3 passed the check without being changed, but its mod-sequence is reported nevertheless.
+		require.Len(t, untagged, 3)
+		require.Regexp(t, `^\* 3 FETCH \(UID 3 FLAGS \(\\Recent\) MODSEQ \(\d+\)\)$`, untagged[0])
 
 		// An UNCHANGEDSINCE of 0 never succeeds.
 		c.C(`A003 STORE 3 (UNCHANGEDSINCE 0) +FLAGS (\Seen)`)
@@ -820,9 +823,6 @@ func TestCondStoreExpungeHoldBack(t *testing.T) {
 		c[2].doCommand("EXPUNGE")
 		c[2].doCommand(`STORE 1 +FLAGS (\Flagged)`)
 
-		// Give the updates time to reach the first session.
-		time.Sleep(200 * time.Millisecond)
-
 		// The pending flag change is not sent before the expunge, as a client could otherwise record a mod-sequence that
 		// is higher than the one of the expunge.
 		c[1].C("A001 STORE 3 +FLAGS (\\Seen)")
@@ -915,8 +915,6 @@ func TestCondStoreModSeqOfMessageRemovedFromMailbox(t *testing.T) {
 		c[2].doCommand(`EXPUNGE`)
 		c[2].C("B2 SELECT x").OK("B2")
 		c[2].doCommand(`STORE 1 +FLAGS (\Flagged)`)
-
-		time.Sleep(200 * time.Millisecond)
 
 		highest := c[3].doSelectCondStore("y")
 

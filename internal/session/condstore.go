@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 
 	"github.com/ProtonMail/gluon/imap"
@@ -30,24 +31,43 @@ func (s *Session) requireCondStore() (bool, error) {
 
 // enableCondStore enables CONDSTORE for the session as a side effect of a command that implicitly enables it. If a
 // mailbox is selected and CONDSTORE was not enabled before, the highest mod-sequence of the mailbox is reported as
-// required by RFC 7162 section 3.1.
-func (s *Session) enableCondStore(ch chan response.Response) error {
+// required by RFC 7162 section 3.1. The permitExpunge parameter tells whether the command may send EXPUNGE and
+// VANISHED responses.
+func (s *Session) enableCondStore(ctx context.Context, ch chan response.Response, permitExpunge bool) error {
 	newlyEnabled, err := s.requireCondStore()
 	if err != nil {
 		return err
 	}
 
 	if newlyEnabled {
-		sendSelectedHighestModSeq(s, ch)
+		return sendSelectedHighestModSeq(ctx, s, ch, permitExpunge)
 	}
 
 	return nil
 }
 
-func sendSelectedHighestModSeq(s *Session, ch chan response.Response) {
+// sendSelectedHighestModSeq reports the highest mod-sequence of the selected mailbox. The pending responses are sent
+// first, including the expunges if the command may send them. If they have to be held back, the reported value stays
+// below the mod-sequence of the first one, so that the client does not skip it when it resynchronizes later.
+func sendSelectedHighestModSeq(ctx context.Context, s *Session, ch chan response.Response, permitExpunge bool) error {
+	if _, ok := s.state.SelectedHighestModSeq(); !ok {
+		return nil
+	}
+
+	pending, err := s.state.Flush(ctx, permitExpunge)
+	if err != nil {
+		return err
+	}
+
+	for _, res := range pending {
+		ch <- res
+	}
+
 	if modSeq, ok := s.state.SelectedHighestModSeq(); ok {
 		ch <- response.Ok().WithItems(highestModSeqItem(modSeq)).WithMessage("Highest")
 	}
+
+	return nil
 }
 
 // highestModSeqItem creates the HIGHESTMODSEQ item. Mod-sequences start at 1, an empty mailbox reports 1 as well.
