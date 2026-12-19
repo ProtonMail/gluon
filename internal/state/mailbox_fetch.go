@@ -44,21 +44,30 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 	operations := make([]func(snapMsgWithSeq, *db.Message, *fetchContext) (response.Item, error), 0, len(cmd.Attributes))
 
 	var (
-		needsLiteral bool
-		wantUID      bool
-		setSeen      bool
-		isBodyFetch  bool
+		// needsDBMessage is set by every attribute that cannot be served from the in-memory snapshot (i.e. anything but
+		// flags and UID).
+		needsDBMessage bool
+		needsLiteral   bool
+		wantUID        bool
+		setSeen        bool
+		isBodyFetch    bool
 	)
 
 	for _, attribute := range cmd.Attributes {
 		switch attribute := attribute.(type) {
 		case *command.FetchAttributeAll:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE ENVELOPE).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size, fetchEnvelope)
 		case *command.FetchAttributeFast:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size)
 		case *command.FetchAttributeFull:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODY).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size, fetchEnvelope, fetchBody)
 		case *command.FetchAttributeUID:
@@ -82,16 +91,26 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 
 			operations = append(operations, fetchRFC822Header)
 		case *command.FetchAttributeRFC822Size:
+			needsDBMessage = true
+
 			operations = append(operations, fetchRFC822Size)
 		case *command.FetchAttributeFlags:
 			operations = append(operations, fetchFlags)
 		case *command.FetchAttributeEnvelope:
+			needsDBMessage = true
+
 			operations = append(operations, fetchEnvelope)
 		case *command.FetchAttributeInternalDate:
+			needsDBMessage = true
+
 			operations = append(operations, fetchInternalDate)
 		case *command.FetchAttributeBody:
+			needsDBMessage = true
+
 			operations = append(operations, fetchBody)
 		case *command.FetchAttributeBodyStructure:
+			needsDBMessage = true
+
 			operations = append(operations, fetchBodyStructure)
 		case *command.FetchAttributeBodySection:
 			needsLiteral = true
@@ -116,9 +135,11 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 	activeFetchRequests := atomic.AddInt32(&totalActiveFetchRequest, 1)
 	defer atomic.AddInt32(&totalActiveFetchRequest, -1)
 
-	// Only run in parallel if we have to fetch more than minCountForParallelism messages or if we have more than one
-	// message and we need to access the literal.
-	if !contexts.IsParallelismDisabledCtx(ctx) && (len(snapMessages) > minCountForParallelism || (len(snapMessages) > 1 && needsLiteral)) {
+	// Only run in parallel if the per-message work is not trivial (i.e. it needs the database or the literal) and we
+	// have to fetch more than minCountForParallelism messages or if we have more than one message and we need to
+	// access the literal. Items served from the snapshot only (e.g. FLAGS, UID) are cheaper than the goroutine fan-out.
+	if !contexts.IsParallelismDisabledCtx(ctx) && (needsDBMessage || needsLiteral) &&
+		(len(snapMessages) > minCountForParallelism || (len(snapMessages) > 1 && needsLiteral)) {
 		// If multiple fetch request are happening in parallel, reduce the number of goroutines in proportion to that
 		// to avoid overloading the user's machine.
 		parallelism = max(
@@ -132,11 +153,19 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 		defer async.HandlePanic(m.state.panicHandler)
 
 		msg := snapMessages[i]
-		message, err := stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (*db.Message, error) {
-			return client.GetMessageNoEdges(ctx, msg.ID.InternalID)
-		})
-		if err != nil {
-			return err
+
+		// Only read the message from the database if one of the requested items needs it.
+		var message *db.Message
+
+		if needsDBMessage {
+			var err error
+
+			message, err = stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (*db.Message, error) {
+				return client.GetMessageNoEdges(ctx, msg.ID.InternalID)
+			})
+			if err != nil {
+				return err
+			}
 		}
 
 		var fc fetchContext
