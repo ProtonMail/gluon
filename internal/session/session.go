@@ -99,6 +99,11 @@ type Session struct {
 
 	featureFlagProvider unleash.FeatureFlagValueProvider
 
+	// condStoreAvailable is true if CONDSTORE and QRESYNC (RFC 7162) and ENABLE (RFC 5161) are offered to the client.
+	// They are only offered together: clients like Horde_Imap_Client lose expunged messages if CONDSTORE is available
+	// without QRESYNC, as they cannot learn about them from the mod-sequences alone.
+	condStoreAvailable bool
+
 	closeOnce sync.Once
 }
 
@@ -123,6 +128,11 @@ func New(
 		caps = append(caps, imap.IDLE)
 	}
 
+	condStoreAvailable := !featureFlagProvider.GetFlagValue(unleash.CapabilityKillSwitchMap[string(imap.CONDSTORE)])
+	if condStoreAvailable {
+		caps = append(caps, imap.CONDSTORE, imap.ENABLE, imap.QRESYNC)
+	}
+
 	if !disableIMAPAuthenticate {
 		caps = append(caps, imap.AUTHPLAIN)
 	}
@@ -143,6 +153,7 @@ func New(
 		panicHandler:            panicHandler,
 		log:                     logrus.WithField("pkg", "gluon/session").WithField("session", sessionID),
 		featureFlagProvider:     featureFlagProvider,
+		condStoreAvailable:      condStoreAvailable,
 	}
 }
 
@@ -235,6 +246,14 @@ func (s *Session) serve(ctx context.Context) error {
 				continue
 			} else {
 				s.errorCount = 0
+			}
+
+			// The select above chooses randomly between a ready command and a ready update. Apply the updates that are
+			// already queued so that the command sees everything that was committed before it was received.
+			if s.state != nil {
+				if err := s.state.ApplyQueuedUpdates(ctx); err != nil {
+					s.log.WithError(err).Error("Failed to apply queued state updates")
+				}
 			}
 
 			// Before proceeding with command execution, check whether we still have a valid state.

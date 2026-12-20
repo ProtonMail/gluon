@@ -26,8 +26,6 @@ func (d *DBIMAPState) Read(ctx context.Context, f func(context.Context, connecto
 }
 
 func (d *DBIMAPState) Write(ctx context.Context, f func(context.Context, connector.IMAPStateWrite) error) error {
-	var stateUpdates []state.Update
-
 	err := d.client.Write(ctx, func(ctx context.Context, tx db.Transaction) error {
 		wr := DBIMAPStateWrite{
 			DBIMAPStateRead: DBIMAPStateRead{rd: tx, delimiter: d.user.delimiter},
@@ -35,16 +33,14 @@ func (d *DBIMAPState) Write(ctx context.Context, f func(context.Context, connect
 			user:            d.user,
 		}
 
-		err := f(ctx, &wr)
+		if err := f(ctx, &wr); err != nil {
+			return err
+		}
 
-		stateUpdates = wr.stateUpdates
+		d.user.queueStateUpdateAfterCommit(tx, state.NoStateID, wr.stateUpdates...)
 
-		return err
+		return nil
 	})
-
-	if err == nil {
-		d.user.queueStateUpdate(stateUpdates...)
-	}
 
 	return err
 }

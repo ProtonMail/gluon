@@ -1,7 +1,11 @@
 package state
 
 import (
+	"cmp"
 	"context"
+	"math"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/ProtonMail/gluon/db"
@@ -16,6 +20,13 @@ type snapshot struct {
 
 	state    *State
 	messages *snapMsgList
+
+	// highestModSeq is the highest mod-sequence of the mailbox the client has been told about.
+	highestModSeq imap.ModSeq
+
+	// uidNext is the UID the next message of the mailbox will get as far as the snapshot knows. It is read together
+	// with the messages and raised when a message is appended, so UIDs above it have not been announced to the client.
+	uidNext imap.UID
 }
 
 func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db.Mailbox) (*snapshot, error) {
@@ -24,10 +35,22 @@ func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db
 		return nil, err
 	}
 
+	highestModSeq, err := client.GetMailboxHighestModSeq(ctx, mbox.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	uidNext, err := client.GetMailboxUID(ctx, mbox.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	snap := &snapshot{
-		mboxID:   db.NewMailboxIDPair(mbox),
-		state:    state,
-		messages: newMsgList(len(snapshotMessages)),
+		mboxID:        db.NewMailboxIDPair(mbox),
+		state:         state,
+		messages:      newMsgList(len(snapshotMessages)),
+		highestModSeq: highestModSeq,
+		uidNext:       uidNext,
 	}
 
 	for _, snapshotMessage := range snapshotMessages {
@@ -35,6 +58,7 @@ func newSnapshot(ctx context.Context, state *State, client db.ReadOnly, mbox *db
 			db.MessageIDPair{InternalID: snapshotMessage.InternalID, RemoteID: snapshotMessage.RemoteID},
 			snapshotMessage.UID,
 			snapshotMessage.GetFlagSet(),
+			snapshotMessage.ModSeq,
 		); err != nil {
 			return nil, err
 		}
@@ -84,6 +108,38 @@ func (snap *snapshot) getMessageFlags(messageID imap.InternalMessageID) (imap.Fl
 	}
 
 	return msg.flags, nil
+}
+
+func (snap *snapshot) getMessageModSeq(messageID imap.InternalMessageID) (imap.ModSeq, error) {
+	msg, ok := snap.messages.get(messageID)
+	if !ok {
+		return 0, ErrNoSuchMessage
+	}
+
+	return msg.modSeq, nil
+}
+
+// raiseMessageModSeq raises the mod-sequence of the message to the given value. It reports whether the value changed.
+func (snap *snapshot) raiseMessageModSeq(messageID imap.InternalMessageID, modSeq imap.ModSeq) (bool, error) {
+	msg, ok := snap.messages.get(messageID)
+	if !ok {
+		return false, ErrNoSuchMessage
+	}
+
+	if modSeq <= msg.modSeq {
+		return false, nil
+	}
+
+	msg.modSeq = modSeq
+
+	snap.raiseHighestModSeq(modSeq)
+
+	return true, nil
+}
+
+// raiseHighestModSeq raises the highest mod-sequence of the mailbox to the given value, it never decreases.
+func (snap *snapshot) raiseHighestModSeq(modSeq imap.ModSeq) {
+	snap.highestModSeq = max(snap.highestModSeq, modSeq)
 }
 
 func (snap *snapshot) setMessageFlags(messageID imap.InternalMessageID, flags imap.FlagSet) error {
@@ -165,6 +221,70 @@ func (u UIDInterval) contains(uid imap.UID) bool {
 	return uid >= u.begin && uid <= u.end
 }
 
+// normalizeSeqIntervals returns the given intervals sorted by begin with all overlapping and adjacent intervals merged.
+// The input slice is not modified.
+func normalizeSeqIntervals(intervals []SeqInterval) []SeqInterval {
+	if len(intervals) == 0 {
+		return nil
+	}
+
+	sorted := slices.Clone(intervals)
+	slices.SortFunc(sorted, func(a, b SeqInterval) int { return cmp.Compare(a.begin, b.begin) })
+
+	res := sorted[:1]
+
+	for _, v := range sorted[1:] {
+		last := &res[len(res)-1]
+
+		if last.end == math.MaxUint32 || v.begin <= last.end+1 {
+			last.end = max(last.end, v.end)
+		} else {
+			res = append(res, v)
+		}
+	}
+
+	return res
+}
+
+// seqIntervalsContain reports whether seq lies within one of the given intervals, which must be normalized.
+func seqIntervalsContain(intervals []SeqInterval, seq imap.SeqID) bool {
+	i := sort.Search(len(intervals), func(i int) bool { return intervals[i].end >= seq })
+
+	return i < len(intervals) && intervals[i].contains(seq)
+}
+
+// normalizeUIDIntervals returns the given intervals sorted by begin with all overlapping and adjacent intervals merged.
+// The input slice is not modified.
+func normalizeUIDIntervals(intervals []UIDInterval) []UIDInterval {
+	if len(intervals) == 0 {
+		return nil
+	}
+
+	sorted := slices.Clone(intervals)
+	slices.SortFunc(sorted, func(a, b UIDInterval) int { return cmp.Compare(a.begin, b.begin) })
+
+	res := sorted[:1]
+
+	for _, v := range sorted[1:] {
+		last := &res[len(res)-1]
+
+		if last.end == math.MaxUint32 || v.begin <= last.end+1 {
+			last.end = max(last.end, v.end)
+		} else {
+			res = append(res, v)
+		}
+	}
+
+	return res
+}
+
+// uidIntervalsContain reports whether uid lies within one of the given intervals, which must be normalized.
+func uidIntervalsContain(intervals []UIDInterval, uid imap.UID) bool {
+	i := sort.Search(len(intervals), func(i int) bool { return intervals[i].end >= uid })
+
+	return i < len(intervals) && intervals[i].contains(uid)
+}
+
 func (snap *snapshot) resolveSeqInterval(seq []command.SeqRange) ([]SeqInterval, error) {
 	return snap.messages.resolveSeqInterval(seq)
 }
@@ -237,19 +357,27 @@ func (snap *snapshot) getMessagesWithoutFlagCount(flag string) int {
 	})
 }
 
-func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet) error {
+func (snap *snapshot) appendMessage(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
+	snap.raiseHighestModSeq(modSeq)
+	snap.uidNext = max(snap.uidNext, uid+1)
+
 	return snap.messages.insert(
 		messageID,
 		uid,
 		flags,
+		modSeq,
 	)
 }
 
-func (snap *snapshot) appendMessageFromOtherState(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet) error {
+func (snap *snapshot) appendMessageFromOtherState(messageID db.MessageIDPair, uid imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
+	snap.raiseHighestModSeq(modSeq)
+	snap.uidNext = max(snap.uidNext, uid+1)
+
 	snap.messages.insertOutOfOrder(
 		messageID,
 		uid,
 		flags,
+		modSeq,
 	)
 
 	return nil

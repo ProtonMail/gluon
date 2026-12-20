@@ -21,6 +21,27 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 		defer profiling.Stop(ctx, profiling.CmdTypeFetch)
 	}
 
+	if cmd.Vanished {
+		// The VANISHED modifier is only valid for UID FETCH with CHANGEDSINCE once QRESYNC is enabled (RFC 7162
+		// section 3.2.6).
+		switch {
+		case !s.state.QResyncEnabled():
+			return response.Bad(tag).WithError(ErrQResyncNotEnabled), nil
+
+		case !contexts.IsUID(ctx):
+			return response.Bad(tag).WithError(ErrVanishedWithoutUID), nil
+
+		case cmd.ChangedSince == nil:
+			return response.Bad(tag).WithError(ErrVanishedWithoutChangedSince), nil
+		}
+	}
+
+	if fetchEnablesCondStore(cmd) {
+		if err := s.enableCondStore(ctx, ch, contexts.IsUID(ctx)); err != nil {
+			return response.Bad(tag).WithError(err), nil
+		}
+	}
+
 	if err := mailbox.Fetch(ctx, cmd, ch); errors.Is(err, state.ErrNoSuchMessage) {
 		return response.Bad(tag).WithError(err), nil
 	} else if err != nil {
@@ -44,4 +65,19 @@ func (s *Session) handleFetch(ctx context.Context, tag string, cmd *command.Fetc
 	return response.Ok(tag).
 		WithItems(items...).
 		WithMessage(okMessage(ctx)), nil
+}
+
+// fetchEnablesCondStore reports whether the FETCH command enables CONDSTORE (RFC 7162 section 3.1).
+func fetchEnablesCondStore(cmd *command.Fetch) bool {
+	if cmd.ChangedSince != nil {
+		return true
+	}
+
+	for _, attribute := range cmd.Attributes {
+		if _, ok := attribute.(*command.FetchAttributeModSeq); ok {
+			return true
+		}
+	}
+
+	return false
 }

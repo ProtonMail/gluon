@@ -73,7 +73,8 @@ func (s *Session) handleCommand(
 		*command.List,
 		*command.LSub,
 		*command.Status,
-		*command.Append:
+		*command.Append,
+		*command.Enable:
 		return s.handleAuthenticatedCommand(ctx, tag, cmd, ch)
 	case
 		*command.Check,
@@ -199,6 +200,10 @@ func (s *Session) handleAuthenticatedCommand(
 		// 6.3.11. APPEND Command
 		return s.handleAppend(ctx, tag, cmd, ch)
 
+	case *command.Enable:
+		// RFC5161 ENABLE Extension
+		return s.handleEnable(ctx, tag, cmd, ch)
+
 	default:
 		return fmt.Errorf("bad command")
 	}
@@ -222,7 +227,7 @@ func (s *Session) handleSelectedCommand(
 
 		// Allow state updates to be applied if the command failed. It might resolve
 		// some invalid state problem.
-		if flushErr := flush(ctx, mailbox, false, ch); flushErr != nil {
+		if flushErr := flush(ctx, mailbox, s.permitExpungeInUIDCommand(cmd), ch); flushErr != nil {
 			if err != nil {
 				return fmt.Errorf("%w (flush err:%v)", err, flushErr)
 			}
@@ -294,5 +299,26 @@ func (s *Session) handleWithMailbox(
 
 	default:
 		return nil, fmt.Errorf("bad command")
+	}
+}
+
+// permitExpungeInUIDCommand reports whether the responses to the command may include EXPUNGE or VANISHED. RFC 3501
+// section 7.4.1 forbids them in the responses to FETCH, STORE and SEARCH, as the client could lose track of the
+// message sequence numbers, but the UID variants of the commands are not affected. RFC 7162 section 3.2.10 allows them
+// explicitly. This makes sure that the mod-sequence of a change is not reported before the removals with a lower one
+// (RFC 7162 section 3.2), for instance in the FETCH response that every conditional UID STORE has to send. For
+// clients that did not enable CONDSTORE the responses stay as they were.
+func (s *Session) permitExpungeInUIDCommand(cmd command.Payload) bool {
+	uid, ok := cmd.(*command.UID)
+	if !ok || !s.state.CondStoreEnabled() {
+		return false
+	}
+
+	switch uid.Command.(type) {
+	case *command.Fetch, *command.Store, *command.Copy:
+		return true
+
+	default:
+		return false
 	}
 }

@@ -594,3 +594,62 @@ func fillAndSelectMailboxWithMultipleEntries(t *testing.T, client *client.Client
 	_, err := client.Select(messageBoxName, false)
 	require.NoError(t, err)
 }
+
+func TestFetchFlagsAndUIDOnlyMultipleMessages(t *testing.T) {
+	runOneToOneTestClientWithAuth(t, defaultServerOptions(t), func(client *client.Client, _ *testSession) {
+		fillAndSelectMailboxWithMultipleEntries(t, client)
+
+		require.NoError(t, client.Store(createSeqSet("2,4"), goimap.AddFlags, []any{goimap.FlaggedFlag}, nil))
+		require.NoError(t, client.Store(createSeqSet("4"), goimap.AddFlags, []any{goimap.AnsweredFlag}, nil))
+
+		fetchResult := newFetchCommand(t, client).withItems(goimap.FetchFlags, goimap.FetchUid).fetchUid("1:*")
+		fetchResult.forSeqNum(1, func(builder *validatorBuilder) {
+			builder.wantUID(1)
+			builder.wantFlags(goimap.RecentFlag, goimap.SeenFlag)
+		}).forSeqNum(2, func(builder *validatorBuilder) {
+			builder.wantUID(2)
+			builder.wantFlags(goimap.RecentFlag, goimap.FlaggedFlag)
+		}).forSeqNum(3, func(builder *validatorBuilder) {
+			builder.wantUID(3)
+			builder.wantFlags(goimap.RecentFlag, goimap.SeenFlag)
+		}).forSeqNum(4, func(builder *validatorBuilder) {
+			builder.wantUID(4)
+			builder.wantFlags(goimap.RecentFlag, goimap.FlaggedFlag, goimap.AnsweredFlag)
+		}).forSeqNum(5, func(builder *validatorBuilder) {
+			builder.wantUID(5)
+			builder.wantFlags(goimap.RecentFlag, goimap.SeenFlag)
+		}).checkAndRequireMessageCount(5)
+	})
+}
+
+func TestFetchFlagsWithEnvelopeMultipleMessages(t *testing.T) {
+	runOneToOneTestClientWithAuth(t, defaultServerOptions(t), func(client *client.Client, _ *testSession) {
+		fillAndSelectMailboxWithMultipleEntries(t, client)
+
+		require.NoError(t, client.Store(createSeqSet("2"), goimap.AddFlags, []any{goimap.FlaggedFlag}, nil))
+
+		fetchResult := newFetchCommand(t, client).withItems(goimap.FetchFlags, goimap.FetchEnvelope).fetch("1:3")
+		fetchResult.forSeqNum(1, func(builder *validatorBuilder) {
+			builder.wantFlags(goimap.RecentFlag, goimap.SeenFlag)
+			builder.wantEnvelope(func(builder *envelopeValidatorBuilder) {
+				builder.skipDateTime()
+				builder.skipFromAndSender()
+				builder.wantTo("1@pm.me")
+			})
+		}).forSeqNum(2, func(builder *validatorBuilder) {
+			builder.wantFlags(goimap.RecentFlag, goimap.FlaggedFlag)
+			builder.wantEnvelope(func(builder *envelopeValidatorBuilder) {
+				builder.skipDateTime()
+				builder.skipFromAndSender()
+				builder.wantTo("2@pm.me")
+			})
+		}).forSeqNum(3, func(builder *validatorBuilder) {
+			builder.wantFlags(goimap.RecentFlag, goimap.SeenFlag)
+			builder.wantEnvelope(func(builder *envelopeValidatorBuilder) {
+				builder.skipDateTime()
+				builder.skipFromAndSender()
+				builder.wantTo("3@pm.me")
+			})
+		}).checkAndRequireMessageCount(3)
+	})
+}

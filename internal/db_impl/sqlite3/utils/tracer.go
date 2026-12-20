@@ -123,6 +123,12 @@ func (r ReadTracer) GetMailboxAttributes(ctx context.Context, mboxID imap.Intern
 	return r.RD.GetMailboxAttributes(ctx, mboxID)
 }
 
+func (r ReadTracer) GetMailboxStatus(ctx context.Context, mboxID imap.InternalMailboxID) (db.MailboxStatus, error) {
+	r.Entry.Tracef("GetMailboxStatus")
+
+	return r.RD.GetMailboxStatus(ctx, mboxID)
+}
+
 func (r ReadTracer) GetMailboxUID(ctx context.Context, mboxID imap.InternalMailboxID) (imap.UID, error) {
 	r.Entry.Tracef("GetMailboxUID")
 
@@ -139,6 +145,28 @@ func (r ReadTracer) GetMailboxMessageForNewSnapshot(ctx context.Context, mboxID 
 	r.Entry.Tracef("GetMailboxMessagesForNewSnapshot")
 
 	return r.RD.GetMailboxMessageForNewSnapshot(ctx, mboxID)
+}
+
+func (r ReadTracer) GetMailboxHighestModSeq(ctx context.Context, mboxID imap.InternalMailboxID) (imap.ModSeq, error) {
+	r.Entry.Tracef("GetMailboxHighestModSeq")
+
+	return r.RD.GetMailboxHighestModSeq(ctx, mboxID)
+}
+
+func (r ReadTracer) GetMailboxMessagesModSeq(
+	ctx context.Context,
+	mboxID imap.InternalMailboxID,
+	messageIDs []imap.InternalMessageID,
+) (map[imap.InternalMessageID]imap.ModSeq, error) {
+	r.Entry.Tracef("GetMailboxMessagesModSeq")
+
+	return r.RD.GetMailboxMessagesModSeq(ctx, mboxID, messageIDs)
+}
+
+func (r ReadTracer) GetMailboxExpungedUIDsSince(ctx context.Context, mboxID imap.InternalMailboxID, since imap.ModSeq) ([]imap.UID, bool, error) {
+	r.Entry.Tracef("GetMailboxExpungedUIDsSince")
+
+	return r.RD.GetMailboxExpungedUIDsSince(ctx, mboxID, since)
 }
 
 func (r ReadTracer) MailboxTranslateRemoteIDs(ctx context.Context, mboxIDs []imap.MailboxID) ([]imap.InternalMailboxID, error) {
@@ -328,10 +356,16 @@ func (w WriteTracer) RemoveMessagesFromMailbox(
 	ctx context.Context,
 	mboxID imap.InternalMailboxID,
 	messageIDs []imap.InternalMessageID,
-) error {
+) (imap.ModSeq, error) {
 	w.Entry.Tracef("RemoveMessagesFromMailbox")
 
 	return w.TX.RemoveMessagesFromMailbox(ctx, mboxID, messageIDs)
+}
+
+func (w WriteTracer) PruneMailboxExpunged(ctx context.Context, keepPerMailbox int) error {
+	w.Entry.Tracef("PruneMailboxExpunged")
+
+	return w.TX.PruneMailboxExpunged(ctx, keepPerMailbox)
 }
 
 func (w WriteTracer) ClearRecentFlagInMailboxOnMessage(
@@ -361,7 +395,7 @@ func (w WriteTracer) SetMailboxMessagesDeletedFlag(
 	mboxID imap.InternalMailboxID,
 	messageIDs []imap.InternalMessageID,
 	deleted bool,
-) error {
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("SetMailboxMessagesDeleteFlag")
 
 	return w.TX.SetMailboxMessagesDeletedFlag(ctx, mboxID, messageIDs, deleted)
@@ -395,7 +429,7 @@ func (w WriteTracer) CreateMessageAndAddToMailbox(
 	ctx context.Context,
 	mbox imap.InternalMailboxID,
 	req *db.CreateMessageReq,
-) (imap.UID, imap.FlagSet, error) {
+) (imap.UID, imap.FlagSet, imap.ModSeq, error) {
 	w.Entry.Tracef("CreateMessageAndAddToMailbox")
 
 	return w.TX.CreateMessageAndAddToMailbox(ctx, mbox, req)
@@ -431,19 +465,31 @@ func (w WriteTracer) UpdateRemoteMessageID(ctx context.Context, internalID imap.
 	return w.TX.UpdateRemoteMessageID(ctx, internalID, remoteID)
 }
 
-func (w WriteTracer) AddFlagToMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) error {
+func (w WriteTracer) AddFlagToMessages(
+	ctx context.Context,
+	ids []imap.InternalMessageID,
+	flag string,
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("AddFlagsToMessage")
 
 	return w.TX.AddFlagToMessages(ctx, ids, flag)
 }
 
-func (w WriteTracer) RemoveFlagFromMessages(ctx context.Context, ids []imap.InternalMessageID, flag string) error {
+func (w WriteTracer) RemoveFlagFromMessages(
+	ctx context.Context,
+	ids []imap.InternalMessageID,
+	flag string,
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("RemoveFlagsFromMessages")
 
 	return w.TX.RemoveFlagFromMessages(ctx, ids, flag)
 }
 
-func (w WriteTracer) SetFlagsOnMessages(ctx context.Context, ids []imap.InternalMessageID, flags imap.FlagSet) error {
+func (w WriteTracer) SetFlagsOnMessages(
+	ctx context.Context,
+	ids []imap.InternalMessageID,
+	flags imap.FlagSet,
+) (imap.ModSeq, db.MailboxMessageIDs, error) {
 	w.Entry.Tracef("SetFlagsOnMessages")
 
 	return w.TX.SetFlagsOnMessages(ctx, ids, flags)
@@ -459,6 +505,10 @@ func (w WriteTracer) RemoveDeletedSubscriptionWithName(ctx context.Context, mbox
 	w.Entry.Tracef("RemoveDeletedSubscriptionWithName")
 
 	return w.TX.RemoveDeletedSubscriptionWithName(ctx, mboxName)
+}
+
+func (w WriteTracer) AfterCommit(fn func()) {
+	w.TX.AfterCommit(fn)
 }
 
 func (w WriteTracer) StoreConnectorSettings(ctx context.Context, settings string) error {

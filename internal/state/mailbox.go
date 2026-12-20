@@ -30,6 +30,9 @@ type Mailbox struct {
 	selected bool
 	readOnly bool
 	log      *logrus.Entry
+
+	// closedPrevious is set if selecting this mailbox closed another selected mailbox.
+	closedPrevious bool
 }
 
 type AppendOnlyMailbox interface {
@@ -56,6 +59,29 @@ func newMailbox(mbox *db.Mailbox, state *State, snap *snapshot) *Mailbox {
 			WithField("pkg", "gluon/state/mailbox").
 			WithField("mboxID", id.String()),
 	}
+}
+
+func (m *Mailbox) withClosedPrevious(closedPrevious bool) *Mailbox {
+	m.closedPrevious = closedPrevious
+
+	return m
+}
+
+// ClosedPrevious reports whether selecting this mailbox implicitly closed a previously selected mailbox.
+func (m *Mailbox) ClosedPrevious() bool {
+	return m.closedPrevious
+}
+
+// HighestModSeq returns the highest mod-sequence of the mailbox. For the selected mailbox this is the value the client
+// has been told about, for any other mailbox it is read from the database.
+func (m *Mailbox) HighestModSeq(ctx context.Context) (imap.ModSeq, error) {
+	if m.snap != nil && m.snap == m.state.snap {
+		return m.snap.highestModSeq, nil
+	}
+
+	return stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (imap.ModSeq, error) {
+		return client.GetMailboxHighestModSeq(ctx, m.id.InternalID)
+	})
 }
 
 func (m *Mailbox) Name() string {
@@ -405,26 +431,215 @@ func (m *Mailbox) Move(ctx context.Context, seq []command.SeqRange, name string)
 	return res, nil
 }
 
-func (m *Mailbox) Store(ctx context.Context, seqSet []command.SeqRange, action command.StoreAction, flags imap.FlagSet) error {
+// StoreRejection describes a message that a conditional STORE did not modify because it changed since the given
+// mod-sequence.
+type StoreRejection struct {
+	ID  imap.InternalMessageID
+	Seq imap.SeqID
+	UID imap.UID
+}
+
+// StoreResult describes the outcome of a conditional STORE.
+type StoreResult struct {
+	// Rejected are the messages that changed since the given mod-sequence and were not modified.
+	Rejected []StoreRejection
+
+	// Unchanged are the messages that passed the check but did not change, as they already had the flags. The
+	// responders do not report them, but RFC 7162 section 3.1.3 requires a FETCH response with the mod-sequence for
+	// every message that passed the check.
+	Unchanged []imap.InternalMessageID
+}
+
+// Store changes the flags of the messages represented by the given sequence set. If unchangedSince is not nil, only
+// messages whose mod-sequence is not greater than the given value are modified, the others are returned as rejected
+// (RFC 7162 section 3.1.3).
+func (m *Mailbox) Store(
+	ctx context.Context,
+	seqSet []command.SeqRange,
+	action command.StoreAction,
+	flags imap.FlagSet,
+	unchangedSince *imap.ModSeq,
+) (StoreResult, error) {
 	messages, err := m.snap.getMessagesInRange(ctx, seqSet)
 	if err != nil {
-		return err
+		return StoreResult{}, err
 	}
 
-	return stateDBWrite(ctx, m.state, func(ctx context.Context, tx db.Transaction) ([]Update, error) {
-		switch action {
-		case command.StoreActionAddFlags:
-			return m.state.actionAddMessageFlags(ctx, tx, messages, flags)
+	var result StoreResult
 
-		case command.StoreActionRemFlags:
-			return m.state.actionRemoveMessageFlags(ctx, tx, messages, flags)
+	if err := stateDBWrite(ctx, m.state, func(ctx context.Context, tx db.Transaction) ([]Update, error) {
+		result = StoreResult{}
 
-		case command.StoreActionSetFlags:
-			return m.state.actionSetMessageFlags(ctx, tx, messages, flags)
+		toStore := messages
+
+		var modSeqsBefore map[imap.InternalMessageID]imap.ModSeq
+
+		if unchangedSince != nil {
+			var err error
+
+			toStore, result.Rejected, modSeqsBefore, err = m.filterUnchangedSince(ctx, tx, messages, *unchangedSince)
+			if err != nil {
+				return nil, err
+			}
+
+			if len(toStore) == 0 {
+				return nil, nil
+			}
 		}
 
-		return nil, fmt.Errorf("unknown flag action")
-	})
+		var (
+			updates []Update
+			err     error
+		)
+
+		switch action {
+		case command.StoreActionAddFlags:
+			updates, err = m.state.actionAddMessageFlags(ctx, tx, toStore, flags)
+
+		case command.StoreActionRemFlags:
+			updates, err = m.state.actionRemoveMessageFlags(ctx, tx, toStore, flags)
+
+		case command.StoreActionSetFlags:
+			updates, err = m.state.actionSetMessageFlags(ctx, tx, toStore, flags)
+
+		default:
+			return nil, fmt.Errorf("unknown flag action")
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if unchangedSince != nil {
+			result.Unchanged, err = m.unchangedMessages(ctx, tx, toStore, modSeqsBefore)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		return updates, nil
+	}); err != nil {
+		return StoreResult{}, err
+	}
+
+	return result, nil
+}
+
+// unchangedMessages returns the messages whose mod-sequence in the database is still the given one.
+func (m *Mailbox) unchangedMessages(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	modSeqsBefore map[imap.InternalMessageID]imap.ModSeq,
+) ([]imap.InternalMessageID, error) {
+	modSeqs, err := tx.GetMailboxMessagesModSeq(ctx, m.snap.mboxID.InternalID, xslices.Map(messages, func(msg snapMsgWithSeq) imap.InternalMessageID {
+		return msg.ID.InternalID
+	}))
+	if err != nil {
+		return nil, err
+	}
+
+	var unchanged []imap.InternalMessageID
+
+	for _, msg := range messages {
+		if modSeqs[msg.ID.InternalID] == modSeqsBefore[msg.ID.InternalID] {
+			unchanged = append(unchanged, msg.ID.InternalID)
+		}
+	}
+
+	return unchanged, nil
+}
+
+// filterUnchangedSince splits the messages into those that did not change since the given mod-sequence and those that
+// did. Mod-sequences start at 1, so all messages are rejected for an unchangedSince of 0. A message that is not in the
+// mailbox in the database anymore, because its removal is not part of the snapshot yet, is rejected as well. It also
+// returns the mod-sequences of the unchanged messages.
+func (m *Mailbox) filterUnchangedSince(
+	ctx context.Context,
+	tx db.Transaction,
+	messages []snapMsgWithSeq,
+	unchangedSince imap.ModSeq,
+) ([]snapMsgWithSeq, []StoreRejection, map[imap.InternalMessageID]imap.ModSeq, error) {
+	modSeqs, err := tx.GetMailboxMessagesModSeq(ctx, m.snap.mboxID.InternalID, xslices.Map(messages, func(msg snapMsgWithSeq) imap.InternalMessageID {
+		return msg.ID.InternalID
+	}))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	var (
+		unchanged []snapMsgWithSeq
+		rejected  []StoreRejection
+	)
+
+	for _, msg := range messages {
+		modSeq, inMailbox := modSeqs[msg.ID.InternalID]
+
+		if !inMailbox || unchangedSince == 0 || modSeq > unchangedSince {
+			rejected = append(rejected, StoreRejection{
+				ID:  msg.ID.InternalID,
+				Seq: msg.Seq,
+				UID: msg.UID,
+			})
+		} else {
+			unchanged = append(unchanged, msg)
+		}
+	}
+
+	return unchanged, rejected, modSeqs, nil
+}
+
+// RejectionResponses creates the untagged FETCH responses telling the client about the messages a conditional STORE did
+// not modify. They report what the session knows about the messages, the flags and mod-sequence of its snapshot, so
+// that the client never gets values that are ahead of the changes it was told about. Messages that have been expunged
+// in the meantime are skipped. The FLAGS are left out for silent stores, as the client did not ask for them.
+func (m *Mailbox) RejectionResponses(rejected []StoreRejection, silent bool) []response.Response {
+	ids := make([]imap.InternalMessageID, 0, len(rejected))
+
+	for _, rejection := range rejected {
+		ids = append(ids, rejection.ID)
+	}
+
+	return m.snapshotFetchResponses(ids, silent)
+}
+
+// UnchangedResponses creates the untagged FETCH responses with the mod-sequence for the messages that passed the check
+// of a conditional STORE without being modified (RFC 7162 section 3.1.3). The FLAGS are left out for silent stores.
+func (m *Mailbox) UnchangedResponses(unchanged []imap.InternalMessageID, silent bool) []response.Response {
+	return m.snapshotFetchResponses(unchanged, silent)
+}
+
+// snapshotFetchResponses creates FETCH responses with the UID, the flags (unless silent) and the mod-sequence the
+// snapshot has for the messages.
+func (m *Mailbox) snapshotFetchResponses(messageIDs []imap.InternalMessageID, silent bool) []response.Response {
+	var responses []response.Response
+
+	// As in FETCH, the mod-sequences are capped while an expunge is held back.
+	limit, capped := m.state.heldBackModSeqLimit()
+
+	for _, id := range messageIDs {
+		msg, ok := m.snap.messages.get(id)
+		if !ok {
+			continue
+		}
+
+		items := []response.Item{response.ItemUID(msg.UID)}
+
+		if !silent {
+			items = append(items, response.ItemFlags(msg.flags))
+		}
+
+		modSeq := msg.modSeq
+		if capped {
+			modSeq = min(modSeq, limit)
+		}
+
+		items = append(items, response.ItemModSeq(max(modSeq, 1)))
+
+		responses = append(responses, response.Fetch(msg.Seq).WithItems(items...))
+	}
+
+	return responses
 }
 
 func (m *Mailbox) Expunge(ctx context.Context, seq []command.SeqRange) error {

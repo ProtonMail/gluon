@@ -172,3 +172,27 @@ func TestParser_TwoCommandsInSuccession(t *testing.T) {
 		require.Equal(t, expected, cmd)
 	}
 }
+
+func TestParser_TrailingInputKeepsTag(t *testing.T) {
+	cmd, err := testParseCommand(`A1 NOOP foo`)
+	require.Error(t, err)
+	require.True(t, rfcparser.IsError(err))
+	require.Equal(t, "A1", cmd.Tag)
+	require.Nil(t, cmd.Payload)
+}
+
+func TestParser_TrailingInputFollowedByValidCommand(t *testing.T) {
+	input := toIMAPLine(`A1 NOOP foo`, `A2 NOOP`)
+	s := rfcparser.NewScanner(bytes.NewReader(input))
+	p := NewParser(s)
+
+	cmd, err := p.Parse()
+	require.Error(t, err)
+	require.Equal(t, "A1", cmd.Tag)
+
+	require.NoError(t, p.ConsumeInvalidInput())
+
+	cmd, err = p.Parse()
+	require.NoError(t, err)
+	require.Equal(t, Command{Tag: "A2", Payload: &Noop{}}, cmd)
+}

@@ -123,3 +123,6 @@ type DeletedSubscription struct {
 	Name     string
 	RemoteID imap.MailboxID
 }
+
+// MailboxMessageIDs lists the messages per mailbox.
+type MailboxMessageIDs map[imap.InternalMailboxID][]imap.InternalMessageID

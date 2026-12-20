@@ -36,6 +36,18 @@ func (fc *fetchContext) parse() *rfc822.Section {
 }
 
 func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan response.Response) error {
+	// The expunged messages of the UID set are reported before any FETCH response (RFC 7162 section 3.2.6).
+	if cmd.Vanished && cmd.ChangedSince != nil {
+		vanished, err := m.vanishedUIDs(ctx, cmd.SeqSet, *cmd.ChangedSince)
+		if err != nil {
+			return err
+		}
+
+		if len(vanished) > 0 {
+			ch <- response.Vanished(vanished).WithEarlier()
+		}
+	}
+
 	snapMessages, err := m.snap.getMessagesInRange(ctx, cmd.SeqSet)
 	if err != nil {
 		return err
@@ -43,28 +55,45 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 
 	operations := make([]func(snapMsgWithSeq, *db.Message, *fetchContext) (response.Item, error), 0, len(cmd.Attributes))
 
+	// The limit for the mod-sequences is determined once for the whole command.
+	fetchModSeq := m.newFetchModSeq()
+
 	var (
-		needsLiteral bool
-		wantUID      bool
-		setSeen      bool
-		isBodyFetch  bool
+		// needsDBMessage is set by every attribute that cannot be served from the in-memory snapshot (i.e. anything but
+		// flags and UID).
+		needsDBMessage bool
+		needsLiteral   bool
+		wantUID        bool
+		wantModSeq     bool
+		setSeen        bool
+		isBodyFetch    bool
 	)
 
 	for _, attribute := range cmd.Attributes {
 		switch attribute := attribute.(type) {
 		case *command.FetchAttributeAll:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE ENVELOPE).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size, fetchEnvelope)
 		case *command.FetchAttributeFast:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size)
 		case *command.FetchAttributeFull:
+			needsDBMessage = true
+
 			// Macro equivalent to: (FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODY).
 			operations = append(operations, fetchFlags, fetchInternalDate, fetchRFC822Size, fetchEnvelope, fetchBody)
 		case *command.FetchAttributeUID:
 			wantUID = true
 
 			operations = append(operations, fetchUID)
+		case *command.FetchAttributeModSeq:
+			wantModSeq = true
+
+			operations = append(operations, fetchModSeq)
 		case *command.FetchAttributeRFC822:
 			setSeen = true
 			needsLiteral = true
@@ -82,16 +111,26 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 
 			operations = append(operations, fetchRFC822Header)
 		case *command.FetchAttributeRFC822Size:
+			needsDBMessage = true
+
 			operations = append(operations, fetchRFC822Size)
 		case *command.FetchAttributeFlags:
 			operations = append(operations, fetchFlags)
 		case *command.FetchAttributeEnvelope:
+			needsDBMessage = true
+
 			operations = append(operations, fetchEnvelope)
 		case *command.FetchAttributeInternalDate:
+			needsDBMessage = true
+
 			operations = append(operations, fetchInternalDate)
 		case *command.FetchAttributeBody:
+			needsDBMessage = true
+
 			operations = append(operations, fetchBody)
 		case *command.FetchAttributeBodyStructure:
+			needsDBMessage = true
+
 			operations = append(operations, fetchBodyStructure)
 		case *command.FetchAttributeBodySection:
 			needsLiteral = true
@@ -109,6 +148,29 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 		}
 	}
 
+	// With CHANGEDSINCE, only the messages that changed since the given mod-sequence are returned and the response has
+	// to include their mod-sequence even if the client did not ask for it (RFC 7162 section 3.1.4.1).
+	if cmd.ChangedSince != nil {
+		changedSince := *cmd.ChangedSince
+
+		snapMessages = utils.Filter(snapMessages, func(msg snapMsgWithSeq) bool {
+			return msg.modSeq > changedSince
+		})
+
+		if !wantModSeq {
+			operations = append(operations, fetchModSeq)
+			wantModSeq = true
+		}
+	}
+
+	// Clients that enabled QRESYNC get the mod-sequence in the responses to UID FETCH (RFC 7162 section 3.2.4).
+	if contexts.IsUID(ctx) && m.state.QResyncEnabled() && !wantModSeq {
+		operations = append(operations, fetchModSeq)
+	}
+
+	// Clients that enabled CONDSTORE expect the UID in each FETCH response (RFC 7162 section 3.2.4).
+	condStore := m.state.CondStoreEnabled()
+
 	const minCountForParallelism = 4
 
 	var parallelism int
@@ -116,9 +178,11 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 	activeFetchRequests := atomic.AddInt32(&totalActiveFetchRequest, 1)
 	defer atomic.AddInt32(&totalActiveFetchRequest, -1)
 
-	// Only run in parallel if we have to fetch more than minCountForParallelism messages or if we have more than one
-	// message and we need to access the literal.
-	if !contexts.IsParallelismDisabledCtx(ctx) && (len(snapMessages) > minCountForParallelism || (len(snapMessages) > 1 && needsLiteral)) {
+	// Only run in parallel if the per-message work is not trivial (i.e. it needs the database or the literal) and we
+	// have to fetch more than minCountForParallelism messages or if we have more than one message and we need to
+	// access the literal. Items served from the snapshot only (e.g. FLAGS, UID) are cheaper than the goroutine fan-out.
+	if !contexts.IsParallelismDisabledCtx(ctx) && (needsDBMessage || needsLiteral) &&
+		(len(snapMessages) > minCountForParallelism || (len(snapMessages) > 1 && needsLiteral)) {
 		// If multiple fetch request are happening in parallel, reduce the number of goroutines in proportion to that
 		// to avoid overloading the user's machine.
 		parallelism = max(
@@ -132,11 +196,19 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 		defer async.HandlePanic(m.state.panicHandler)
 
 		msg := snapMessages[i]
-		message, err := stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (*db.Message, error) {
-			return client.GetMessageNoEdges(ctx, msg.ID.InternalID)
-		})
-		if err != nil {
-			return err
+
+		// Only read the message from the database if one of the requested items needs it.
+		var message *db.Message
+
+		if needsDBMessage {
+			var err error
+
+			message, err = stateDBReadResult(ctx, m.state, func(ctx context.Context, client db.ReadOnly) (*db.Message, error) {
+				return client.GetMessageNoEdges(ctx, msg.ID.InternalID)
+			})
+			if err != nil {
+				return err
+			}
 		}
 
 		var fc fetchContext
@@ -159,7 +231,7 @@ func (m *Mailbox) Fetch(ctx context.Context, cmd *command.Fetch, ch chan respons
 			items = append(items, item)
 		}
 
-		if contexts.IsUID(ctx) && !wantUID {
+		if (contexts.IsUID(ctx) || condStore) && !wantUID {
 			items = append(items, response.ItemUID(msg.UID))
 		}
 
@@ -235,6 +307,20 @@ func fetchBody(_ snapMsgWithSeq, message *db.Message, _ *fetchContext) (response
 
 func fetchBodyStructure(_ snapMsgWithSeq, message *db.Message, _ *fetchContext) (response.Item, error) {
 	return response.ItemBodyStructure(message.BodyStructure), nil
+}
+
+// newFetchModSeq creates the operation that reports the mod-sequence of the message. The mod-sequence is capped at the
+// limit while an expunge is held back, as a client that records a higher one would skip the expunge.
+func (m *Mailbox) newFetchModSeq() func(snapMsgWithSeq, *db.Message, *fetchContext) (response.Item, error) {
+	limit, capped := m.state.heldBackModSeqLimit()
+
+	return func(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {
+		if capped {
+			return response.ItemModSeq(min(msg.modSeq, limit)), nil
+		}
+
+		return response.ItemModSeq(msg.modSeq), nil
+	}
 }
 
 func fetchUID(msg snapMsgWithSeq, _ *db.Message, _ *fetchContext) (response.Item, error) {

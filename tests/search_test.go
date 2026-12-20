@@ -801,3 +801,24 @@ func enc(text, encoding string) []byte {
 
 	return b
 }
+
+func TestSearchUIDMultipleRanges(t *testing.T) {
+	runOneToOneTestWithAuth(t, defaultServerOptions(t), func(c *testConnection, s *testSession) {
+		mboxID := s.mailboxCreated("user", []string{"mbox"})
+
+		s.batchMessageCreated("user", mboxID, 20, func(n int) ([]byte, []string) {
+			return fmt.Appendf(nil, `To: %v@pm.me`, n), []string{}
+		})
+
+		c.C(`A001 SELECT mbox`).OK(`A001`)
+
+		// Unsorted, overlapping, adjacent, single-value and reversed ranges.
+		c.C(`A002 UID SEARCH UID 15:18,2,10:12,4:3,11:13,*,18:17`).S(`* SEARCH 2 3 4 10 11 12 13 15 16 17 18 20`).OK(`A002`)
+
+		// Sequence set search keys are normalized in the same way.
+		c.C(`A003 SEARCH 15:18,2,10:12,4:3,11:13,*,18:17`).S(`* SEARCH 2 3 4 10 11 12 13 15 16 17 18 20`).OK(`A003`)
+
+		// Ranges that don't match any message.
+		c.C(`A004 UID SEARCH UID 30:40,25`).S(`* SEARCH`).OK(`A004`)
+	})
+}

@@ -23,7 +23,9 @@ type UserInterface interface {
 
 	GetStore() *store.WriteControlledStore
 
-	QueueOrApplyStateUpdate(ctx context.Context, tx db.Transaction, update ...Update) error
+	// QueueStateUpdatesAfterCommit queues the updates on all states except the one with the given ID (NoStateID to
+	// queue them on all states) once the transaction has been committed. See db.Transaction.AfterCommit.
+	QueueStateUpdatesAfterCommit(tx db.Transaction, except StateID, update ...Update)
 
 	ReleaseState(ctx context.Context, st *State) error
 

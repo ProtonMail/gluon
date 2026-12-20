@@ -34,13 +34,27 @@ func (s *Session) handleSearch(ctx context.Context, tag string, cmd *command.Sea
 		decoder = encoding.Nop.NewDecoder()
 	}
 
-	seq, err := mailbox.Search(ctx, cmd.Keys, decoder)
+	usesModSeq := searchKeysUseModSeq(cmd.Keys)
+
+	if usesModSeq {
+		if err := s.enableCondStore(ctx, ch, false); err != nil {
+			return response.Bad(tag).WithError(err), nil
+		}
+	}
+
+	seq, modSeq, err := mailbox.Search(ctx, cmd.Keys, decoder)
 	if err != nil {
 		return nil, err
 	}
 
+	searchResponse := response.Search(seq...)
+
+	if usesModSeq {
+		searchResponse = searchResponse.WithModSeq(modSeq)
+	}
+
 	select {
-	case ch <- response.Search(seq...):
+	case ch <- searchResponse:
 
 	case <-ctx.Done():
 		return nil, ctx.Err()

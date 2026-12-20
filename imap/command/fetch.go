@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ProtonMail/gluon/imap"
 	"github.com/ProtonMail/gluon/rfcparser"
 )
 
@@ -14,10 +15,32 @@ type FetchAttribute interface {
 type Fetch struct {
 	SeqSet     []SeqRange
 	Attributes []FetchAttribute
+
+	// ChangedSince is the value of the CHANGEDSINCE fetch modifier, nil if the modifier was not given.
+	ChangedSince *imap.ModSeq
+
+	// Vanished is true if the VANISHED fetch modifier was given.
+	Vanished bool
 }
 
 func (f Fetch) String() string {
-	return fmt.Sprintf("FETCH %v %v", f.SeqSet, f.Attributes)
+	result := fmt.Sprintf("FETCH %v %v", f.SeqSet, f.Attributes)
+
+	if f.ChangedSince != nil || f.Vanished {
+		var modifiers []string
+
+		if f.Vanished {
+			modifiers = append(modifiers, "VANISHED")
+		}
+
+		if f.ChangedSince != nil {
+			modifiers = append(modifiers, fmt.Sprintf("CHANGEDSINCE %v", *f.ChangedSince))
+		}
+
+		result += fmt.Sprintf(" (%v)", strings.Join(modifiers, " "))
+	}
+
+	return result
 }
 
 func (f Fetch) SanitizedString() string {
@@ -29,6 +52,7 @@ type FetchCommandParser struct{}
 func (FetchCommandParser) FromParser(p *rfcparser.Parser) (Payload, error) {
 	//fetch           = "FETCH" SP sequence-set SP ("ALL" / "FULL" / "FAST" /
 	//                  fetch-att / "(" fetch-att *(SP fetch-att) ")")
+	//                  [SP "(" fetch-modifier *(SP fetch-modifier) ")"]
 	if err := p.Consume(rfcparser.TokenTypeSP, "expected space after command"); err != nil {
 		return nil, err
 	}
@@ -76,7 +100,70 @@ func (FetchCommandParser) FromParser(p *rfcparser.Parser) (Payload, error) {
 		}
 	}
 
-	return &Fetch{SeqSet: seqSet, Attributes: attributes}, nil
+	result := &Fetch{SeqSet: seqSet, Attributes: attributes}
+
+	if ok, err := p.Matches(rfcparser.TokenTypeSP); err != nil {
+		return nil, err
+	} else if ok {
+		if err := parseFetchModifiers(p, result); err != nil {
+			return nil, err
+		}
+	}
+
+	return result, nil
+}
+
+func parseFetchModifiers(p *rfcparser.Parser, fetch *Fetch) error {
+	// fetch-modifiers = "(" fetch-modifier *(SP fetch-modifier) ")"
+	// fetch-modifier  = chgsince-fetch-mod / "VANISHED"
+	// chgsince-fetch-mod = "CHANGEDSINCE" SP mod-sequence-value
+	if err := p.Consume(rfcparser.TokenTypeLParen, "expected ( for fetch modifiers start"); err != nil {
+		return err
+	}
+
+	for {
+		name, err := parseFetchAttributeName(p)
+		if err != nil {
+			return err
+		}
+
+		switch name.Value {
+		case "changedsince":
+			if fetch.ChangedSince != nil {
+				return p.MakeErrorAtOffset("duplicate fetch modifier 'CHANGEDSINCE'", name.Offset)
+			}
+
+			if err := p.Consume(rfcparser.TokenTypeSP, "expected space after CHANGEDSINCE"); err != nil {
+				return err
+			}
+
+			// Some clients send CHANGEDSINCE 0 even though the RFC requires a non zero value, so be lenient.
+			modSeq, err := ParseModSeqValzer(p)
+			if err != nil {
+				return err
+			}
+
+			fetch.ChangedSince = &modSeq
+
+		case "vanished":
+			if fetch.Vanished {
+				return p.MakeErrorAtOffset("duplicate fetch modifier 'VANISHED'", name.Offset)
+			}
+
+			fetch.Vanished = true
+
+		default:
+			return p.MakeErrorAtOffset(fmt.Sprintf("unknown fetch modifier '%v'", name.Value), name.Offset)
+		}
+
+		if ok, err := p.Matches(rfcparser.TokenTypeSP); err != nil {
+			return err
+		} else if !ok {
+			break
+		}
+	}
+
+	return p.Consume(rfcparser.TokenTypeRParen, "expected ) for fetch modifiers end")
 }
 
 func parseFetchAttributeName(p *rfcparser.Parser) (rfcparser.String, error) {
@@ -148,6 +235,7 @@ func handleFetchAttribute(name rfcparser.String, p *rfcparser.Parser) (FetchAttr
 	                    "RFC822" [".HEADER" / ".SIZE" / ".TEXT"] /
 	                    "BODY" ["STRUCTURE"] / "UID" /
 	                    "BODY" section ["<" number "." nz-number ">"] /
+	                    "MODSEQ" /
 	                    "BODY.PEEK" section ["<" number "." nz-number ">"]
 	*/
 	switch name.Value {
@@ -161,6 +249,8 @@ func handleFetchAttribute(name rfcparser.String, p *rfcparser.Parser) (FetchAttr
 		return &FetchAttributeBodyStructure{}, nil
 	case "uid":
 		return &FetchAttributeUID{}, nil
+	case "modseq":
+		return &FetchAttributeModSeq{}, nil
 	case "rfc":
 		return handleRFC822FetchAttribute(p)
 	case "body":

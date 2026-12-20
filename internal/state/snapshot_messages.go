@@ -18,6 +18,9 @@ type snapMsg struct {
 	UID       imap.UID
 	flags     imap.FlagSet
 	toExpunge bool
+
+	// modSeq is the mod-sequence of the message in this mailbox as known to the snapshot.
+	modSeq imap.ModSeq
 }
 
 type snapMsgWithSeq struct {
@@ -48,7 +51,7 @@ func (list *snapMsgList) binarySearchByUID(uid imap.UID) (int, bool) {
 	return index, ok
 }
 
-func (list *snapMsgList) insert(msgID db.MessageIDPair, msgUID imap.UID, flags imap.FlagSet) error {
+func (list *snapMsgList) insert(msgID db.MessageIDPair, msgUID imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) error {
 	if len(list.msg) > 0 && list.msg[len(list.msg)-1].UID >= msgUID {
 		return fmt.Errorf("UID-Last=%v UID-Msg=%v: %w", list.msg[len(list.msg)-1].UID, msgUID, ErrOutOfOrderUIDInsertion)
 	}
@@ -58,6 +61,7 @@ func (list *snapMsgList) insert(msgID db.MessageIDPair, msgUID imap.UID, flags i
 		UID:       msgUID,
 		flags:     flags,
 		toExpunge: flags.ContainsUnchecked(imap.FlagDeletedLowerCase),
+		modSeq:    modSeq,
 	}
 
 	list.msg = append(list.msg, snapMsg)
@@ -67,7 +71,7 @@ func (list *snapMsgList) insert(msgID db.MessageIDPair, msgUID imap.UID, flags i
 	return nil
 }
 
-func (list *snapMsgList) insertOutOfOrder(msgID db.MessageIDPair, msgUID imap.UID, flags imap.FlagSet) {
+func (list *snapMsgList) insertOutOfOrder(msgID db.MessageIDPair, msgUID imap.UID, flags imap.FlagSet, modSeq imap.ModSeq) {
 	index, ok := list.binarySearchByUID(msgUID)
 	if ok {
 		panic("Duplicate UID added")
@@ -78,6 +82,7 @@ func (list *snapMsgList) insertOutOfOrder(msgID db.MessageIDPair, msgUID imap.UI
 		UID:       msgUID,
 		flags:     flags,
 		toExpunge: flags.ContainsUnchecked(imap.FlagDeletedLowerCase),
+		modSeq:    modSeq,
 	}
 
 	list.msg = slices.Insert(list.msg, index, snapMsg)

@@ -117,7 +117,9 @@ func (c *Client) Read(ctx context.Context, op func(context.Context, db.ReadOnly)
 }
 
 func (c *Client) Write(ctx context.Context, op func(context.Context, db.Transaction) error) error {
-	return c.wrapTx(ctx, func(ctx context.Context, tx *sql.Tx, entry *logrus.Entry) error {
+	var hooks commitHooks
+
+	return c.wrapTxAndRunHooks(ctx, hooks.run, func(ctx context.Context, tx *sql.Tx, entry *logrus.Entry) error {
 
 		var qw utils.QueryWrapper = &utils.TXWrapper{
 			TX: tx,
@@ -134,7 +136,8 @@ func (c *Client) Write(ctx context.Context, op func(context.Context, db.Transact
 			readOps: readOps{
 				qw: qw,
 			},
-			qw: qw,
+			qw:    qw,
+			hooks: &hooks,
 		}
 
 		if c.trace {
@@ -146,6 +149,16 @@ func (c *Client) Write(ctx context.Context, op func(context.Context, db.Transact
 }
 
 func (c *Client) wrapTx(ctx context.Context, op func(context.Context, *sql.Tx, *logrus.Entry) error) error {
+	return c.wrapTxAndRunHooks(ctx, nil, op)
+}
+
+// wrapTxAndRunHooks runs the operation in a transaction. After the transaction was committed successfully, but before
+// the write lock is released, afterCommit is called if it is not nil.
+func (c *Client) wrapTxAndRunHooks(
+	ctx context.Context,
+	afterCommit func(),
+	op func(context.Context, *sql.Tx, *logrus.Entry) error,
+) error {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 
@@ -166,10 +179,17 @@ func (c *Client) wrapTx(ctx context.Context, op func(context.Context, *sql.Tx, *
 		entry.Debugf("Begin Transaction")
 	}
 
+	committed := false
+
 	defer func() {
 		if v := recover(); v != nil {
 			if c.debug {
 				entry.Debugf("Panic during Transaction")
+			}
+
+			// Nothing to roll back if a panic occurs in the code that runs after the commit.
+			if committed {
+				panic(v)
 			}
 
 			if err := tx.Rollback(); err != nil {
@@ -204,8 +224,14 @@ func (c *Client) wrapTx(ctx context.Context, op func(context.Context, *sql.Tx, *
 		return fmt.Errorf("%v: %w", err, db.ErrTransactionFailed)
 	}
 
+	committed = true
+
 	if c.debug {
 		entry.Debugf("Transaction Committed")
+	}
+
+	if afterCommit != nil {
+		afterCommit()
 	}
 
 	return nil
